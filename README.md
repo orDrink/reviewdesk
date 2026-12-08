@@ -1,0 +1,61 @@
+# ReviewDesk 审稿台
+
+个人论文审稿工作区。稿件、原件、批注和生成版本保存在本机，可从浏览器管理。日常整理、阅读、手工批注和模板编辑可离线使用。
+
+## 启动
+
+Windows 双击 `start.cmd`。首次启动需要 Python 3.11，并会安装运行依赖。应用默认打开 `http://127.0.0.1:8765/`。保持启动窗口打开，关闭时可按 `Ctrl+C`。
+
+如需更换端口或存放位置，可以在 PowerShell 中执行：
+
+```powershell
+.\start.cmd --port 8766 --data-dir 'D:\审稿资料\ReviewDesk'
+```
+
+启动后保持浏览器 URL 使用 `127.0.0.1` 或 `localhost`。应用针对一台电脑上的单人使用设计。备份或迁移时先关闭应用，再复制整个 `data` 目录，包括两份 SQLite 数据库和 `originals`。这里保存的文件含未发表材料，备份位置应符合审稿协议。
+
+## 审稿流程
+
+常用的导入方式是在「模型与设置」中保存 PDF 收件文件夹。默认使用项目旁的 `待导入PDF` 文件夹，也可填写自己的本机下载路径，例如 `D:\审稿PDF`。将文件下载到这里后，点「导入材料」，从收件文件夹选择本次要导入的 PDF，再在同一窗口粘贴期刊通知。应用只列出文件夹第一层的 PDF，每次打开导入窗口时刷新。导入会在稿件库中保存副本，收件文件留在原位置。
+
+1. **导入材料。** 每次导入对应一篇稿件。可多选 PDF、DOCX、保存的期刊网页 HTML、EML 邀请邮件、ZIP 审稿包、RIS/BibTeX 书目和补充材料。也可将期刊通知的邮件主题和正文复制到「粘贴审稿通知」栏，与 PDF 同批导入，或先导入通知后补材料。系统保存通知文本，并尝试区分审稿截止和邀请回复期限。同一稿件内按内容去重，修回文件与原稿分别保存。
+2. **核对信息。** 粘贴邮件后可直接点「AI 识别并导入」，识别期刊、稿号、标题、审稿截止、邀请回复期限和相对期限等。远程分析会发送去掉链接和邮箱地址的通知文本，PDF 不参与这一步。系统保留原始通知，可在「材料与文献信息」核对。也可以按本地规则导入。总览显示待办、临近截止和逾期，ICS 日历以审稿截止为准，导入日历后由客户端按其设置提醒。RIS/BibTeX 可带到 Zotero。
+3. **读原稿和批注。** PDF 页支持翻页、缩放、框选批注和页级批注。可按主要问题、次要问题等筛选批注列表及页上标记。开启「划词翻译」，在有文字层的原稿上单击词语或拖选短语，即可翻译所选文字。点击批注可跳到原页，并可导出带原生批注的 PDF 副本。
+4. **运行自动化。** 选定附件后可分别翻译、审稿或同时处理。翻译默认生成中文题目、关键词和摘要。需要逐页译文时，选择「翻译全文」。题目、关键词和摘要译文集中显示，全文长段落按原稿页码阅读。任务使用本机队列，切换页面后仍在处理。
+5. **勾选和核读。** 模型会推荐最多 7 条核心意见，语言和格式问题单列。其余已核对原文的意见与手工批注可在候选列表里选择。审稿工作区可查看中英对照，也可切换单语。历史版本可对选中意见和摘要使用「精简并生成双语」。审稿结论和短摘要可以修改，逐条修改建议默认关闭。
+6. **编辑和导出。** 生成选中意见草稿时会保存为独立版本，支持在 Markdown 编辑区继续修改。审稿意见和译文可导出 Markdown、Word 或 PDF。作者版省略给编辑的保密专节与推荐决策，内部版保留这两项。审稿人核定并在期刊系统提交最终意见。
+
+导入会保留附件原件。PDF 逐页预览和批注，DOCX、TXT 和正文型 HTML 走文本审读，其他附件可下载。扫描页先用期刊允许的本地 OCR 生成可搜索副本并重新导入。当前模型流程读取提取文本，图像、显微照片、复杂公式和表格版面需要对照原稿检查。它接收各平台下载的通用文件，识别结果随期刊邮件和导出格式而异。目前使用手工下载导入，期刊账号无需交给应用。
+
+## 模型设置
+
+| 服务 | Base URL | 模型和密钥 |
+| --- | --- | --- |
+| Ollama | `http://127.0.0.1:11434/v1` | 填已下载的模型名，例如 `qwen3:8b`。本机默认可留空密钥。 [Ollama 接口](https://docs.ollama.com/api/openai-compatibility) |
+| LM Studio | `http://127.0.0.1:1234/v1` | 加载已下载模型并开启本地服务，填服务显示的模型 ID，启用鉴权时填写对应密钥。 [LM Studio 接口](https://lmstudio.ai/docs/developer/openai-compat) |
+| OpenAI | `https://api.openai.com/v1` | 选账号可调用且支持 Chat Completions 的模型，配置 `OPENAI_API_KEY`。 [模型目录](https://developers.openai.com/api/docs/models) |
+| DeepSeek | `https://api.deepseek.com` | 默认 `deepseek-flash`，支持 `deepseek-v4-pro`。默认读取 `DEEPSEEK_API_KEY`，也可使用 Harness 本机保存的 DeepSeek API 密钥。 [DeepSeek 接口](https://api-docs.deepseek.com/) |
+| 其他兼容服务 | 服务给出的 OpenAI-compatible Base URL | 填准确模型 ID 及所需密钥。应用会拼接 `/chat/completions`，外部地址须使用 HTTPS。 |
+
+用 Ollama 时，从 [官方下载页](https://ollama.com/download/windows) 安装后在 PowerShell 下载所选权重，例如 `ollama pull qwen3:8b`，再到设置中填写同名模型。可在 Ollama 服务进程配置 `OLLAMA_NO_CLOUD=1` 关闭云功能，长文任务可按本机资源调整 `OLLAMA_CONTEXT_LENGTH`，例如 `8192` 或更高。环境变量修改后重启 Ollama，再使用测试连接。 [Ollama 本地设置](https://docs.ollama.com/faq) · [Qwen3 8B 模型](https://ollama.com/library/qwen3:8b)
+
+在界面直接填的 API 密钥只保留在本次应用进程内。也可将密钥设在系统环境变量中，在界面仅填变量名，重启应用后读取。连接测试使用固定测试文本。模型运行需要确认期刊允许本次用法，外部服务还需要逐任务明确允许发送正文。Elsevier、Wiley 和 Springer Nature 均发布了稿件保密和 AI 使用规则，使用前应核对所审期刊具体条款。 [Elsevier](https://www.elsevier.com/about/policies-and-standards/generative-ai-policies-for-journals) · [Wiley](https://authorservices-ppd.wiley.com/Reviewers/journal-reviewers/tools-and-resources/review-confidentiality-policy.html) · [Springer Nature](https://group.springernature.com/gp/group/ai/ai-guidance-for-researchers-editors-reviewers)
+
+使用 DeepSeek 官方端点时，可留空手工密钥。环境中无 `DEEPSEEK_API_KEY` 时，应用会读取本机 DeepSeek Harness 凭据存储中的同名 API 密钥。设置页只显示密钥来源和检测状态。审稿任务由 ReviewDesk 直接调用官方 API。 [DeepSeek Harness 凭据存储](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/credentials/credentials-local/README.md)
+
+## 常用工具与扩展路径
+
+- **Zotero** 用于书目整理。目前通过 RIS/BibTeX 导入导出交换元数据。对保密稿件，按期刊要求选择本地文件和同步范围。 [Zotero 导入说明](https://www.zotero.org/support/adding_items_to_zotero/)
+- **Docling** 或 **GROBID** 可独立部署，负责复杂 PDF OCR、表格或论文结构抽取，适合做本地预处理或后续接入。 [Docling](https://docling-project.github.io/docling/) · [GROBID](https://grobid.readthedocs.io/en/latest/)
+- **LangGraph** 可在工作流需要多模型复核、跨任务持久化检查点或人工审批节点时作为编排层。当前应用已提供本地串行任务队列和审稿记录。 [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview)
+- **n8n 自托管** 适合对接已有本地规则，例如将获得授权的邮件附件整理到待导入文件夹。应用提供本机 HTTP 接口，调用者须遵守稿件保密要求。 [n8n 自托管](https://docs.n8n.io/deploy/host-n8n.md)
+
+## 界面与插图
+
+页面的纸面配色、标题层级和蓝晒表达参考 [Atkins](https://ui.oiloil.org/works/atkins/)。首页插图由内置 ImageGen 生成，网站资源为 `reviewdesk/web/cyanotype-study.webp`。
+
+<details><summary>插图生成提示词</summary>
+
+> Original website hero art for an academic manuscript review workspace. Wide rectangular 3:2 contact cyanotype photogram on real cotton paper, 19th-century scientific field notebook feeling. Rich single-ink Prussian blue and ivory, mottled hand-coated edges, crisp real fine specimen detail. A delicate pressed branch of ginkgo leaves with radiating veins crosses the composition diagonally, with one small handmade circular slide mount showing a diatom in the lower right. Strong dark-blue field and cream/blue impressions, no modern lighting, no synthetic gradients. An original scientific archive plate, visually balanced and readable at 540px wide. No manuscript, no writing, no letters, no typography, no labels, no UI, no branding and no watermark. Fill the frame with the blue print, allow a narrow irregular unprinted paper edge only.
+
+</details>

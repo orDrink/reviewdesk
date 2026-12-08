@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f6f2">
+  <meta name="color-scheme" content="light">
+  <title>审稿台 · 个人论文审稿</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+  <link rel="stylesheet" href="/assets/editorial.css">
+  <link rel="stylesheet" href="/assets/workspace-theme.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
+  <div class="editorial-shell">
+    <header class="masthead">
+      <div class="masthead-inner">
+        <a class="masthead-brand" href="#overview" aria-label="审稿台首页">
+          <span class="masthead-mark" aria-hidden="true"><i></i></span>
+          <span class="masthead-name"><strong>审稿台</strong><span lang="en">ReviewDesk</span></span>
+        </a>
+        <nav id="nav" class="masthead-nav" aria-label="主导航"></nav>
+        <div class="masthead-actions">
+          <span class="masthead-local" title="文件与记录保存在本机">本地工作区</span>
+          <button id="import-top" type="button" class="button primary">导入材料</button>
+        </div>
+      </div>
+    </header>
+    <div class="workspace">
+      <div class="workspace-ribbon" id="workspace-ribbon" hidden>
+        <div id="breadcrumb" class="breadcrumb"></div>
+        <time id="today" class="today"></time>
+      </div>
+      <main id="main-content" class="main" tabindex="-1" aria-busy="true"><div class="loading">正在读取工作区…</div></main>
+    </div>
+  </div>
+  <dialog id="dialog" class="dialog"></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

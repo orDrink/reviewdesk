@@ -1,0 +1,600 @@
+"""SQLite library, original material storage and PDF review operations."""
+
+import hashlib
+import json
+import math
+import re
+import sqlite3
+import unicodedata
+from collections.abc import Mapping
+from contextlib import contextmanager
+from datetime import date, datetime, timezone
+from pathlib import Path, PurePosixPath
+from uuid import uuid4
+
+import pymupdf as fitz
+
+from .storage_imports import PASTED_NOTIFICATION_NAME, collect_uploads
+
+
+STATUSES = {"inbox", "reviewing", "submitted", "archived"}
+DATE_FIELDS = {"due_date": "截止日期", "reply_due_date": "邀请回复截止日期"}
+FIELD_LIMITS = {
+    "title": 500,
+    "journal": 250,
+    "manuscript_number": 100,
+    "authors": 2000,
+    "doi": 300,
+    "due_date": 10,
+    "reply_due_date": 10,
+    "date_requirements": 2_000,
+    "status": 20,
+    "abstract": 30_000,
+    "notes": 100_000,
+    "tags": 2_000,
+}
+AGENT_METADATA_FIELDS = {
+    "title", "journal", "manuscript_number", "authors", "doi", "due_date",
+    "reply_due_date", "date_requirements",
+}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS manuscripts (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT '',
+    journal TEXT NOT NULL DEFAULT '',
+    manuscript_number TEXT NOT NULL DEFAULT '',
+    authors TEXT NOT NULL DEFAULT '',
+    doi TEXT NOT NULL DEFAULT '',
+    due_date TEXT NOT NULL DEFAULT '',
+    reply_due_date TEXT NOT NULL DEFAULT '',
+    date_requirements TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'inbox',
+    abstract TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    tags TEXT NOT NULL DEFAULT '',
+    metadata_sources TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS files (
+    id TEXT PRIMARY KEY,
+    manuscript_id TEXT NOT NULL REFERENCES manuscripts(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    page_count INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE (manuscript_id, sha256)
+);
+CREATE TABLE IF NOT EXISTS pages (
+    file_id TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    page INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    PRIMARY KEY (file_id, page)
+);
+CREATE TABLE IF NOT EXISTS annotations (
+    id TEXT PRIMARY KEY,
+    manuscript_id TEXT NOT NULL REFERENCES manuscripts(id) ON DELETE CASCADE,
+    file_id TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    page INTEGER NOT NULL,
+    quote TEXT NOT NULL DEFAULT '',
+    comment TEXT NOT NULL DEFAULT '',
+    comment_zh TEXT NOT NULL DEFAULT '',
+    comment_en TEXT NOT NULL DEFAULT '',
+    severity TEXT NOT NULL DEFAULT 'note',
+    category TEXT NOT NULL DEFAULT '',
+    rects TEXT NOT NULL DEFAULT '[]',
+    source TEXT NOT NULL DEFAULT 'manual',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS annotations_manuscript ON annotations(manuscript_id);
+CREATE INDEX IF NOT EXISTS annotations_file_page ON annotations(file_id, page);
+"""
+
+
+def _timestamp():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _fields(values):
+    fields = {}
+    for key, maximum in FIELD_LIMITS.items():
+        if key not in values:
+            continue
+        value = values[key]
+        if key in {"authors", "tags"} and isinstance(value, (list, tuple)):
+            value = "; ".join(str(item) for item in value)
+        if key in DATE_FIELDS and isinstance(value, date):
+            value = value.isoformat()
+        value = str(value if value is not None else "").strip().replace("\x00", "")
+        if len(value) > maximum:
+            raise ValueError(f"字段 {key} 过长，最多 {maximum} 字符。")
+        if key == "status" and value not in STATUSES:
+            raise ValueError("无效的稿件状态。")
+        if key in DATE_FIELDS and value:
+            try:
+                normalized = date.fromisoformat(value).isoformat()
+                if value != normalized:
+                    raise ValueError()
+            except ValueError as error:
+                raise ValueError(f"{DATE_FIELDS[key]}需使用 YYYY-MM-DD 格式。") from error
+        fields[key] = value
+    return fields
+
+
+def _agent_fields(values):
+    if not isinstance(values, Mapping):
+        return {}
+    fields = {}
+    for key, value in values.items():
+        if key not in AGENT_METADATA_FIELDS:
+            continue
+        authors = key == "authors" and isinstance(value, (list, tuple)) and all(isinstance(item, str) for item in value)
+        if not (isinstance(value, str) or authors or (key in DATE_FIELDS and isinstance(value, date))):
+            continue
+        try:
+            fields.update(_fields({key: value}))
+        except ValueError:
+            # One malformed suggestion must not prevent import of the original material.
+            continue
+    return fields
+
+
+def _automatic_metadata(files, agent_metadata=None):
+    priorities = {"invitation": 0, "pdf": 1, "document": 2}
+    values, sources = {}, {}
+    ordered = sorted(files, key=lambda file: priorities.get(file.kind, 3))
+
+    def fill(fields, source):
+        for key, value in fields.items():
+            if value and key not in values and key in FIELD_LIMITS:
+                values[key] = value[:FIELD_LIMITS[key]]
+                sources[key] = source
+
+    for item in ordered:
+        if item.kind == "invitation":
+            fill(item.metadata, item.name)
+    fill(_agent_fields(agent_metadata), f"AI 识别 · {PASTED_NOTIFICATION_NAME}")
+    for item in ordered:
+        if item.kind != "invitation":
+            fill(item.metadata, item.name)
+    if not values.get("title"):
+        candidate = next((file for kind in ("pdf", "document", "invitation", "archive", "supplement") for file in files if file.kind == kind), None)
+        if candidate:
+            values["title"] = PurePosixPath(candidate.name).stem[:FIELD_LIMITS["title"]]
+            sources["title"] = "文件名 · " + candidate.name
+    return values, sources
+
+
+def _annotation_dict(row):
+    value = dict(row)
+    value["rects"] = json.loads(value["rects"])
+    return value
+
+
+def _rectangles(values):
+    if not isinstance(values, (tuple, list)) or len(values) > 60:
+        raise ValueError("单条批注最多支持 60 个标记区域。")
+    rectangles = []
+    for rect in values:
+        if not isinstance(rect, (tuple, list)) or len(rect) != 4:
+            raise ValueError("标记区域需要四个归一化坐标。")
+        try:
+            x0, y0, x1, y1 = map(float, rect)
+        except (TypeError, ValueError) as error:
+            raise ValueError("标记区域坐标需为数字。") from error
+        if not all(math.isfinite(position) for position in (x0, y0, x1, y1)):
+            raise ValueError("标记区域坐标需为有限数。")
+        if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):
+            raise ValueError("标记区域超出页面边界或面积为零。")
+        rectangles.append([x0, y0, x1, y1])
+    return rectangles
+
+
+def _quote_text(value):
+    return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+
+def _normalize_box(page, rectangle):
+    display = fitz.Rect(rectangle) * page.rotation_matrix
+    bounds = page.rect
+    return [
+        max(0, min(1, (display.x0 - bounds.x0) / bounds.width)),
+        max(0, min(1, (display.y0 - bounds.y0) / bounds.height)),
+        max(0, min(1, (display.x1 - bounds.x0) / bounds.width)),
+        max(0, min(1, (display.y1 - bounds.y0) / bounds.height)),
+    ]
+
+
+def _display_point(page, x, y):
+    bounds = page.rect
+    return fitz.Point(bounds.x0 + x * bounds.width, bounds.y0 + y * bounds.height) * page.derotation_matrix
+
+
+class Storage:
+    def __init__(self, data_dir):
+        self.data_dir = Path(data_dir).resolve()
+        self.originals = self.data_dir / "originals"
+        self.database = self.data_dir / "library.sqlite3"
+        self.originals.mkdir(parents=True, exist_ok=True)
+        with self._connect() as connection:
+            connection.execute("PRAGMA journal_mode = WAL")
+            connection.executescript(SCHEMA)
+            connection.execute("BEGIN IMMEDIATE")
+            for table, fields in (("manuscripts", ("reply_due_date", "date_requirements")),
+                                  ("annotations", ("comment_zh", "comment_en"))):
+                columns = {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
+                for name in fields:
+                    if name not in columns:
+                        connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
+
+    @contextmanager
+    def _connect(self, *, write=False):
+        connection = sqlite3.connect(self.database, timeout=20)
+        connection.row_factory = sqlite3.Row
+        try:
+            connection.execute("PRAGMA foreign_keys = ON")
+            with connection:
+                if write:
+                    connection.execute("BEGIN IMMEDIATE")
+                yield connection
+        finally:
+            connection.close()
+
+    def _manuscript(self, connection, manuscript_id):
+        row = connection.execute("SELECT * FROM manuscripts WHERE id = ?", (manuscript_id,)).fetchone()
+        if not row:
+            raise KeyError("稿件不存在。")
+        return dict(row)
+
+    def _file(self, connection, file_id):
+        row = connection.execute("SELECT * FROM files WHERE id = ?", (file_id,)).fetchone()
+        if not row:
+            raise KeyError("文件不存在。")
+        return dict(row)
+
+    def list_manuscripts(self, query="", status=""):
+        sql = """
+            SELECT m.*,
+                (SELECT COUNT(*) FROM files f WHERE f.manuscript_id = m.id) AS file_count,
+                (SELECT COUNT(*) FROM annotations a WHERE a.manuscript_id = m.id) AS annotation_count
+            FROM manuscripts m
+            WHERE (? = '' OR m.status = ?)
+                AND (? = '' OR instr(lower(m.title || ' ' || m.journal || ' ' || m.manuscript_number
+                     || ' ' || m.authors || ' ' || m.doi || ' ' || m.tags), lower(?)) > 0)
+            ORDER BY m.updated_at DESC, m.rowid DESC
+        """
+        with self._connect() as connection:
+            rows = connection.execute(sql, (status, status, query, query)).fetchall()
+        result = []
+        for row in rows:
+            value = dict(row)
+            value["metadata_sources"] = json.loads(value["metadata_sources"])
+            result.append(value)
+        return result
+
+    def get_manuscript(self, manuscript_id):
+        with self._connect() as connection:
+            manuscript = self._manuscript(connection, manuscript_id)
+            files = [dict(row) for row in connection.execute("SELECT * FROM files WHERE manuscript_id = ? ORDER BY rowid", (manuscript_id,))]
+            annotations = [_annotation_dict(row) for row in connection.execute("SELECT * FROM annotations WHERE manuscript_id = ? ORDER BY page, rowid", (manuscript_id,))]
+        manuscript["metadata_sources"] = json.loads(manuscript["metadata_sources"])
+        manuscript["files"] = files
+        manuscript["annotations"] = annotations
+        manuscript["file_count"] = len(files)
+        manuscript["annotation_count"] = len(annotations)
+        manuscript["import_warnings"] = [f"{file['name']} · {message}" for file in files for message in file["error"].splitlines()]
+        return manuscript
+
+    def _write_originals(self, connection, manuscript_id, items, written):
+        skipped = 0
+        for item in items:
+            digest = hashlib.sha256(item.body).hexdigest()
+            if connection.execute("SELECT 1 FROM files WHERE manuscript_id = ? AND sha256 = ?", (manuscript_id, digest)).fetchone():
+                skipped += 1
+                continue
+            file_id = uuid4().hex
+            original = self.originals / file_id
+            with original.open("xb") as stream:
+                written.append(original)
+                stream.write(item.body)
+            connection.execute(
+                "INSERT INTO files VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (file_id, manuscript_id, item.name, item.kind, item.mime, len(item.body), digest, item.page_count, "\n".join(item.warnings), _timestamp()),
+            )
+            connection.executemany("INSERT INTO pages VALUES (?, ?, ?)", ((file_id, page, text) for page, text in item.pages))
+        return skipped
+
+    def _save_manuscript(self, connection, manuscript_id, updates, sources):
+        updates = {**updates, "metadata_sources": json.dumps(sources, ensure_ascii=False), "updated_at": _timestamp()}
+        columns = ", ".join(f"{key} = ?" for key in updates)
+        connection.execute(f"UPDATE manuscripts SET {columns} WHERE id = ?", (*updates.values(), manuscript_id))
+
+    def create_manuscript(self, fields=None, uploads=(), agent_metadata=None):
+        manual = _fields(fields or {})
+        items = collect_uploads(uploads)
+        updates, sources = _automatic_metadata(items, agent_metadata)
+        for key, value in manual.items():
+            if value:
+                updates[key] = value
+                sources[key] = "手动填写"
+        updates.setdefault("title", "未命名稿件")
+        manuscript_id = uuid4().hex
+        written = []
+        try:
+            with self._connect(write=True) as connection:
+                now = _timestamp()
+                connection.execute("INSERT INTO manuscripts (id, created_at, updated_at) VALUES (?, ?, ?)", (manuscript_id, now, now))
+                self._save_manuscript(connection, manuscript_id, updates, sources)
+                skipped = self._write_originals(connection, manuscript_id, items, written)
+        except BaseException:
+            for original in written:
+                original.unlink(missing_ok=True)
+            raise
+        return {**self.get_manuscript(manuscript_id), "import_skipped": skipped}
+
+    def add_uploads(self, manuscript_id, uploads, agent_metadata=None):
+        items = collect_uploads(uploads)
+        automatic, automatic_sources = _automatic_metadata(items, agent_metadata)
+        written = []
+        try:
+            with self._connect(write=True) as connection:
+                current = self._manuscript(connection, manuscript_id)
+                sources = json.loads(current["metadata_sources"])
+                updates = {}
+                for key, value in automatic.items():
+                    source = sources.get(key, "")
+                    missing = not current[key] and source != "手动填写"
+                    fallback_title = key == "title" and current[key] == "未命名稿件" and source != "手动填写"
+                    filename_title = key == "title" and source.startswith("文件名 · ") and not automatic_sources[key].startswith("文件名 · ")
+                    if missing or fallback_title or filename_title:
+                        updates[key] = value
+                        sources[key] = automatic_sources[key]
+                skipped = self._write_originals(connection, manuscript_id, items, written)
+                if written or updates:
+                    self._save_manuscript(connection, manuscript_id, updates, sources)
+        except BaseException:
+            for original in written:
+                original.unlink(missing_ok=True)
+            raise
+        return {**self.get_manuscript(manuscript_id), "import_skipped": skipped}
+
+    def update_manuscript(self, manuscript_id, fields):
+        updates = _fields(fields)
+        if "title" in updates and not updates["title"]:
+            updates["title"] = "未命名稿件"
+        with self._connect(write=True) as connection:
+            current = self._manuscript(connection, manuscript_id)
+            sources = json.loads(current["metadata_sources"])
+            sources.update(dict.fromkeys(updates, "手动填写"))
+            self._save_manuscript(connection, manuscript_id, updates, sources)
+        return self.get_manuscript(manuscript_id)
+
+    def delete_manuscript(self, manuscript_id):
+        with self._connect(write=True) as connection:
+            self._manuscript(connection, manuscript_id)
+            files = connection.execute("SELECT id FROM files WHERE manuscript_id = ?", (manuscript_id,)).fetchall()
+            connection.execute("DELETE FROM manuscripts WHERE id = ?", (manuscript_id,))
+        for file in files:
+            (self.originals / file["id"]).unlink(missing_ok=True)
+
+    def get_file(self, file_id):
+        with self._connect() as connection:
+            return self._file(connection, file_id)
+
+    def file_path(self, file):
+        file_id = file.get("id") if isinstance(file, dict) else self.get_file(file)["id"]
+        if not isinstance(file_id, str) or not re.fullmatch(r"[0-9a-f]{32}", file_id):
+            raise KeyError("文件不存在。")
+        original = self.originals / file_id
+        if not original.is_file():
+            raise KeyError("本地原件不存在。")
+        return original
+
+    def delete_file(self, manuscript_id, file_id):
+        with self._connect(write=True) as connection:
+            file = self._file(connection, file_id)
+            if file["manuscript_id"] != manuscript_id:
+                raise KeyError("该稿件没有此文件。")
+            connection.execute("DELETE FROM files WHERE id = ?", (file_id,))
+            connection.execute("UPDATE manuscripts SET updated_at = ? WHERE id = ?", (_timestamp(), manuscript_id))
+        (self.originals / file_id).unlink(missing_ok=True)
+
+    def get_pages(self, file_id):
+        with self._connect() as connection:
+            self._file(connection, file_id)
+            return [dict(row) for row in connection.execute("SELECT page, text FROM pages WHERE file_id = ? ORDER BY page", (file_id,))]
+
+    def get_page(self, file_id, page):
+        with self._connect() as connection:
+            self._file(connection, file_id)
+            row = connection.execute("SELECT page, text FROM pages WHERE file_id = ? AND page = ?", (file_id, page)).fetchone()
+        if row is None:
+            raise KeyError("找不到该页")
+        return dict(row)
+
+    def _annotation_fields(self, connection, manuscript_id, fields, previous=None):
+        values = {**(previous or {}), **fields}
+        if previous and "comment" in fields and fields["comment"] != previous["comment"]:
+            for language_field in ("comment_zh", "comment_en"):
+                if language_field not in fields:
+                    values[language_field] = ""
+        file_id = values.get("file_id")
+        file = self._file(connection, file_id)
+        if file["manuscript_id"] != manuscript_id:
+            raise KeyError("该稿件没有此文件。")
+        if file["kind"] != "pdf":
+            raise ValueError("请选择需要标记的 PDF 文件。")
+        try:
+            raw_page = values.get("page", 1)
+            page = int(raw_page)
+            if isinstance(raw_page, float) and raw_page != page:
+                raise ValueError()
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ValueError("PDF 页码需为整数。") from error
+        if not 1 <= page <= file["page_count"]:
+            raise ValueError("批注页码超出 PDF 范围。")
+        result = {"file_id": file_id, "page": page}
+        for key, default, limit in [("quote", "", 2_000), ("comment", "", 12_000), ("comment_zh", "", 12_000),
+                                    ("comment_en", "", 12_000), ("severity", "note", 30), ("category", "", 100), ("source", "manual", 40)]:
+            value = str(values.get(key) or default).strip().replace("\x00", "")
+            result[key] = value[:limit]
+        rects = _rectangles(values.get("rects", []))
+        if not (result["quote"] or result["comment"] or rects):
+            raise ValueError("请填写批注内容、原文引句或标出区域。")
+        result["rects"] = json.dumps(rects, separators=(",", ":"))
+        return result
+
+    def add_annotations(self, manuscript_id, fields_list):
+        saved = []
+        with self._connect(write=True) as connection:
+            self._manuscript(connection, manuscript_id)
+            for fields in fields_list:
+                values = self._annotation_fields(connection, manuscript_id, fields)
+                if values["source"] != "manual":
+                    duplicate = connection.execute(
+                        "SELECT * FROM annotations WHERE file_id = ? AND page = ? AND source = ? AND quote = ? AND comment = ?",
+                        (values["file_id"], values["page"], values["source"], values["quote"], values["comment"]),
+                    ).fetchone()
+                    if duplicate:
+                        saved.append(_annotation_dict(duplicate))
+                        continue
+                now = _timestamp()
+                row = {"id": uuid4().hex, "manuscript_id": manuscript_id, **values, "created_at": now, "updated_at": now}
+                columns = ", ".join(row)
+                params = ", ".join("?" for _ in row)
+                connection.execute(f"INSERT INTO annotations ({columns}) VALUES ({params})", tuple(row.values()))
+                saved.append(_annotation_dict(row))
+            if saved:
+                connection.execute("UPDATE manuscripts SET updated_at = ? WHERE id = ?", (_timestamp(), manuscript_id))
+        return saved
+
+    def add_annotation(self, manuscript_id, fields):
+        return self.add_annotations(manuscript_id, [fields])[0]
+
+    def update_annotation(self, manuscript_id, annotation_id, fields):
+        with self._connect(write=True) as connection:
+            row = connection.execute("SELECT * FROM annotations WHERE id = ? AND manuscript_id = ?", (annotation_id, manuscript_id)).fetchone()
+            if not row:
+                raise KeyError("该稿件没有此批注。")
+            previous = _annotation_dict(row)
+            values = self._annotation_fields(connection, manuscript_id, fields, previous)
+            values["updated_at"] = now = _timestamp()
+            assignments = ", ".join(f"{key} = ?" for key in values)
+            connection.execute(f"UPDATE annotations SET {assignments} WHERE id = ?", (*values.values(), annotation_id))
+            connection.execute("UPDATE manuscripts SET updated_at = ? WHERE id = ?", (now, manuscript_id))
+        return _annotation_dict({**previous, **values})
+
+    def delete_annotation(self, manuscript_id, annotation_id):
+        with self._connect(write=True) as connection:
+            cursor = connection.execute("DELETE FROM annotations WHERE id = ? AND manuscript_id = ?", (annotation_id, manuscript_id))
+            if not cursor.rowcount:
+                raise KeyError("该稿件没有此批注。")
+            connection.execute("UPDATE manuscripts SET updated_at = ? WHERE id = ?", (_timestamp(), manuscript_id))
+
+    @contextmanager
+    def _pdf(self, file_id):
+        file = self.get_file(file_id)
+        if file["kind"] != "pdf":
+            raise ValueError("请选择 PDF 文件。")
+        try:
+            document = fitz.open(self.file_path(file), filetype="pdf")
+        except (fitz.FileDataError, RuntimeError) as error:
+            raise ValueError("无法打开 PDF 原件。") from error
+        with document:
+            if document.needs_pass:
+                raise ValueError("PDF 需要密码。请导入已解锁的副本。")
+            yield document
+
+    def _pdf_page(self, document, page):
+        if not 1 <= page <= document.page_count:
+            raise ValueError("页码超出 PDF 范围。")
+        return document[page - 1]
+
+    def render_pdf(self, file_id, page, scale=1.5):
+        if not isinstance(scale, (int, float)) or not math.isfinite(scale) or scale <= 0:
+            raise ValueError("PDF 缩放比例无效。")
+        with self._pdf(file_id) as document:
+            selected = self._pdf_page(document, page)
+            bounds = selected.rect
+            if not bounds.is_valid or bounds.is_empty:
+                raise ValueError("PDF 页面的尺寸无效。")
+            scale = min(scale, 3, 1900 / bounds.width, 2400 / bounds.height)
+            return selected.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False).tobytes("png")
+
+    def pdf_text(self, file_id, page):
+        """Return positioned words for optional text selection over the rendered page."""
+        with self._pdf(file_id) as document:
+            selected = self._pdf_page(document, page)
+            words = []
+            for word in selected.get_text("words", sort=True)[:12_000]:
+                rect = _normalize_box(selected, word[:4])
+                if rect[0] < rect[2] and rect[1] < rect[3]:
+                    words.append({"text": word[4], "rect": rect, "block": word[5], "line": word[6]})
+            return {"page": page, "rotation": selected.rotation, "words": words}
+
+    def locate_quote(self, file_id, page, quote):
+        if not isinstance(quote, str):
+            raise ValueError("原文引句需为文本。")
+        phrase = _quote_text(quote)
+        if len(phrase) < 5 or len(phrase) > 2_000:
+            return []
+        with self._pdf(file_id) as document:
+            selected = self._pdf_page(document, page)
+            words = [(word, _quote_text(word[4])) for word in selected.get_text("words", sort=True)]
+            words = [(word, text) for word, text in words if text]
+            text = " ".join(value for _, value in words)
+            matches = list(re.finditer(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", text))
+            if len(matches) != 1:
+                return []
+            start, end = matches[0].span()
+            line_boxes = {}
+            cursor = 0
+            for word, content in words:
+                next_cursor = cursor + len(content)
+                if cursor >= end:
+                    break
+                if next_cursor > start:
+                    key = (word[5], word[6])
+                    box = fitz.Rect(word[:4])
+                    line_boxes[key] = (line_boxes[key] | box) if key in line_boxes else box
+                cursor = next_cursor + 1
+            rectangles = [_normalize_box(selected, box) for box in line_boxes.values()]
+            return [box for box in rectangles[:60] if box[0] < box[2] and box[1] < box[3]]
+
+    def annotated_pdf(self, file_id, annotations):
+        colors = {
+            "critical": (0.96, 0.36, 0.41),
+            "major": (1.0, 0.66, 0.22),
+            "minor": (0.36, 0.69, 0.95),
+            "note": (0.39, 0.78, 0.63),
+        }
+        with self._pdf(file_id) as document:
+            note_offsets = {}
+            for annotation in annotations:
+                if annotation.get("file_id", file_id) != file_id:
+                    continue
+                page = self._pdf_page(document, annotation["page"])
+                rectangles = annotation.get("rects") or []
+                content = annotation.get("comment") or annotation.get("quote") or "区域批注"
+                if rectangles:
+                    quads = []
+                    for x0, y0, x1, y1 in rectangles:
+                        points = [_display_point(page, x, y) for x, y in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]]
+                        quads.append(fitz.Quad(*points))
+                    mark = page.add_highlight_annot(quads)
+                else:
+                    index = note_offsets.get(page.number, 0)
+                    x = 0.025 + 0.035 * (index // 18) % 0.3
+                    y = 0.025 + 0.05 * (index % 18)
+                    mark = page.add_text_annot(_display_point(page, x, y), content)
+                    note_offsets[page.number] = index + 1
+                mark.set_info(content=content, title="审稿工作台", subject=annotation.get("category") or "审稿批注")
+                mark.set_colors(stroke=colors.get(annotation.get("severity"), colors["note"]))
+                mark.update(opacity=0.4 if rectangles else 1)
+            return document.tobytes(garbage=3, deflate=True)

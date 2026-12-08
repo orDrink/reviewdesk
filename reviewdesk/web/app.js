@@ -1,0 +1,1591 @@
+"use strict";
+
+const icons = {
+  home: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  library: '<path d="M4 4h4v16H4zM10 4h4v16h-4zM16 5l3-1 3 15-3 1z"/>',
+  calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18m-13 5h2m4 0h2"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.4 1.1-1.5 2.6-1.7-.6-.2.1a8 8 0 0 1-1.9 1.1l-.2.1-.3 1.8h-3l-.3-1.8-.2-.1a8 8 0 0 1-1.9-1.1l-.2-.1-1.7.6-1.5-2.6 1.4-1.1.1-.2a8 8 0 0 1 0-2.2l-.1-.2-1.4-1.1 1.5-2.6 1.7.6.2-.1a8 8 0 0 1 1.9-1.1l.2-.1.3-1.8h3l.3 1.8.2.1a8 8 0 0 1 1.9 1.1l.2.1 1.7-.6 1.5 2.6-1.4 1.1-.1.2a8 8 0 0 1 0 2.2Z" transform="translate(-1 -1)"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8m-8 4h6"/>',
+  upload: '<path d="M12 16V3m-5 5 5-5 5 5M4 16v4h16v-4"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  check: '<path d="m5 12 4 4 10-10"/>',
+  chevronLeft: '<path d="m15 6-6 6 6 6"/>',
+  chevronRight: '<path d="m9 6 6 6-6 6"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  download: '<path d="M12 3v13m-5-5 5 5 5-5M4 17v4h16v-4"/>',
+  edit: '<path d="m13 6 5 5M4 20l5-1L20 8a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L5 15z"/>',
+  spark: '<path d="m12 2 2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4L12 2Z"/>',
+  message: '<path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8z"/>',
+  minus: '<path d="M5 12h14"/>',
+  retry: '<path d="M3 12a9 9 0 1 1 3 6.7M3 16v-4h4"/>',
+  layers: '<path d="m12 3 9 5-9 5-9-5 9-5zm-9 9 9 5 9-5m-18 4 9 5 9-5"/>',
+};
+
+const navigation = [
+  ["overview", "工作台", "home"],
+  ["library", "稿件库", "library"],
+  ["deadlines", "截止日期", "calendar"],
+  ["settings", "模型与设置", "settings"],
+];
+const statusNames = {inbox: "待审稿", reviewing: "审稿中", submitted: "已提交", archived: "已归档"};
+const severityNames = {major: "主要问题", minor: "次要问题", info: "建议", note: "笔记", critical: "严重问题"};
+const modeNames = {full: "翻译与审稿", review: "审稿", translate: "翻译"};
+const kindNames = {pdf: "PDF", docx: "Word", eml: "邮件", html: "网页", text: "文本", supplement: "补充材料", attachment: "附件", zip: "压缩包"};
+const templateNames = {journal: "期刊审稿 · 英文", short: "简版审稿", zh: "期刊审稿 · 中文"};
+const providers = {
+  ollama: ["Ollama · 本机", "http://127.0.0.1:11434/v1", ""],
+  lmstudio: ["LM Studio · 本机", "http://127.0.0.1:1234/v1", ""],
+  local: ["其他本地模型", "http://127.0.0.1:8000/v1", ""],
+  openai: ["OpenAI API", "https://api.openai.com/v1", "OPENAI_API_KEY"],
+  deepseek: ["DeepSeek API", "https://api.deepseek.com", "DEEPSEEK_API_KEY", "deepseek-flash"],
+  compatible: ["其他兼容 API", "", ""],
+};
+const activeStates = new Set(["queued", "running"]);
+const selectionLimit = 2000;
+const translationScopeNames = {front_matter: "题目、关键词和摘要", full: "全文"};
+const pdfWordLayers = new WeakMap();
+const reportLanguages = {bilingual: "中英双语", zh: "中文", en: "English"};
+const reportDecisions = {undecided: "待定", accept: "接收 · Accept", minor_revision: "小修 · Minor revision", major_revision: "大修 · Major revision", reject: "拒稿 · Reject"};
+const reviewSessions = new Map();
+const openReportEditors = new Set();
+const main = document.querySelector("main");
+const dialog = document.querySelector("dialog");
+const toast = document.querySelector("#toast");
+let toastTimeout;
+let pollTimeout;
+let routeTicket = 0;
+const state = {
+  inboxSettings: null,
+  selectingWords: false, wordSelection: null, issueFilter: "all",
+  route: "overview", manuscripts: [], manuscript: null, settings: null, filter: "all", search: "", sort: "due", calendar: new Date(), selectedDate: "", tab: "pdf", fileId: "", page: 1, zoom: 100, annotationId: "", translationPage: 1, artifactId: "", artifact: null, marking: false, drafts: new Map(),
+};
+
+function html(value) {
+  return String(value ?? "").replace(/[&<>"']/g, character => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[character]));
+}
+
+function icon(name, size = 18) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name] || ""}</svg>`;
+}
+
+function option(value, label, current) {
+  return `<option value="${html(value)}"${String(value) === String(current) ? " selected" : ""}>${html(label)}</option>`;
+}
+
+function options(values, current) {
+  return Object.entries(values).map(([value, label]) => option(value, label, current)).join("");
+}
+
+function button(label, action, symbol, variant = "") {
+  return `<button type="button" class="button ${variant}" data-action="${html(action)}">${symbol ? icon(symbol, 16) : ""}${html(label)}</button>`;
+}
+
+function iconButton(label, action, symbol, disabled = false) {
+  return `<button type="button" class="icon-button" aria-label="${html(label)}" title="${html(label)}" data-action="${html(action)}"${disabled ? " disabled" : ""}>${icon(symbol, 17)}</button>`;
+}
+
+function linkButton(label, url, symbol, open = false) {
+  return `<a class="button" href="${html(url)}"${open ? ' target="_blank" rel="noopener"' : ""}>${symbol ? icon(symbol, 16) : ""}${html(label)}</a>`;
+}
+
+function empty(title, description = "", symbol = "file", action = "", compact = false) {
+  return `<div class="empty${compact ? " compact" : ""}"><div class="empty-icon">${icon(symbol, compact ? 21 : 26)}</div><h3>${html(title)}</h3>${description ? `<p>${html(description)}</p>` : ""}${action}</div>`;
+}
+
+function toastMessage(message, error = false) {
+  clearTimeout(toastTimeout);
+  toast.textContent = message;
+  toast.classList.toggle("error", error);
+  toast.hidden = false;
+  toastTimeout = setTimeout(() => { toast.hidden = true; }, error ? 8500 : 3600);
+}
+
+async function api(path, {method = "GET", body, ...rest} = {}) {
+  const fetchOptions = {method, ...rest};
+  if (body instanceof FormData) fetchOptions.body = body;
+  else if (body !== undefined) {
+    fetchOptions.headers = {"Content-Type": "application/json"};
+    fetchOptions.body = JSON.stringify(body);
+  }
+  const response = await fetch(path, fetchOptions);
+  const result = response.headers.get("content-type")?.includes("json") ? await response.json() : null;
+  if (!response.ok) {
+    if (response.status === 404 && path.startsWith("/api/inbox/")) throw new Error("审稿台仍在运行旧版，请关闭启动窗口后重新打开。");
+    const detail = result?.detail || result?.error;
+    const message = Array.isArray(detail) ? detail.map(item => item.msg).join("；") : detail;
+    throw new Error(typeof message === "string" ? message : `请求失败（${response.status}）`);
+  }
+  return result;
+}
+
+function localDate(date = new Date()) {
+  return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
+}
+
+function daysUntil(value) {
+  if (!value) return Infinity;
+  return Math.round((Date.parse(`${String(value).slice(0, 10)}T00:00:00Z`) - Date.parse(`${localDate()}T00:00:00Z`)) / 86400000);
+}
+
+function isOpen(item) {
+  return item.status !== "submitted" && item.status !== "archived";
+}
+
+function dueLabel(value, open = true) {
+  if (!value) return '<span class="muted">未设置</span>';
+  const days = daysUntil(value);
+  const date = html(String(value).slice(0, 10));
+  if (open && days < 0) return `<span class="status urgent" title="${date}">逾期 ${-days} 天</span>`;
+  if (open && days === 0) return `<span class="status due" title="${date}">今天截止</span>`;
+  if (open && days <= 7) return `<span class="status due" title="${date}">${days} 天后</span>`;
+  return `<time datetime="${date}">${date}</time>`;
+}
+
+function statusLabel(status) {
+  const type = status === "reviewing" ? "active" : status === "submitted" ? "done" : "";
+  return `<span class="status ${type}">${html(statusNames[status] || status || "待审稿")}</span>`;
+}
+
+function formatDateTime(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? String(value) : new Intl.DateTimeFormat("zh-CN", {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false}).format(date);
+}
+
+function authorText(value) {
+  return Array.isArray(value) ? value.join("；") : value || "";
+}
+
+function manuscriptURL(id, tab = "pdf") {
+  return `#manuscript/${encodeURIComponent(id)}/${tab}`;
+}
+
+function manuscriptAPI() {
+  return `/api/manuscripts/${encodeURIComponent(state.manuscript.id)}`;
+}
+
+function fileAPI(id) {
+  return `/api/files/${encodeURIComponent(id)}`;
+}
+
+function artifactAPI(id) {
+  return `/api/artifacts/${encodeURIComponent(id)}`;
+}
+
+function renderShell() {
+  const current = state.route === "manuscript" ? "library" : state.route;
+  document.body.dataset.route = state.route;
+  main.dataset.route = state.route;
+  document.querySelector("#nav").innerHTML = navigation.map(([key, title]) => `<a href="#${key}"${current === key ? ' aria-current="page"' : ""}>${title}</a>`).join("");
+  document.querySelector("#breadcrumb").innerHTML = state.route === "manuscript" ? `<a href="#library">稿件库</a>${icon("chevronRight", 13)}<span>稿件详情</span>` : `<span>${navigation.find(([key]) => key === current)?.[1] || "工作台"}</span>`;
+  document.querySelector("#workspace-ribbon").hidden = state.route === "overview";
+  const date = document.querySelector("#today");
+  date.dateTime = localDate();
+  date.textContent = new Intl.DateTimeFormat("zh-CN", {month: "long", day: "numeric", weekday: "short"}).format(new Date());
+  document.querySelector("#import-top").innerHTML = `${icon("plus", 17)}导入材料`;
+  main.classList.toggle("detail-main", state.route === "manuscript");
+}
+
+function heading(title, description, action = "") {
+  return `<section class="page-heading"><div><h1>${html(title)}</h1><p>${html(description)}</p></div>${action ? `<div class="actions">${action}</div>` : ""}</section>`;
+}
+
+function calendar(active) {
+  const year = state.calendar.getFullYear();
+  const month = state.calendar.getMonth();
+  const first = new Date(year, month, 1);
+  const skip = (first.getDay() + 6) % 7;
+  const count = new Date(year, month + 1, 0).getDate();
+  const today = localDate();
+  const dated = active.filter(item => item.due_date);
+  const deadlines = new Set(dated.map(item => item.due_date.slice(0, 10)));
+  const labelled = ["一", "二", "三", "四", "五", "六", "日"].map(day => `<span class="calendar-label">${day}</span>`).join("");
+  const cells = Array.from({length: count}, (_, index) => {
+    const day = index + 1;
+    const date = localDate(new Date(year, month, day));
+    const dateClass = `calendar-day${date === today ? " is-today" : ""}${state.selectedDate === date ? " selected" : ""}`;
+    if (deadlines.has(date)) return `<button type="button" class="${dateClass} has-due" data-action="calendar-day" data-date="${date}" aria-label="${date} 有截稿任务" aria-pressed="${state.selectedDate === date}">${day}</button>`;
+    return `<span class="${dateClass}"${date === today ? ' aria-current="date"' : ""}>${day}</span>`;
+  }).join("");
+  const matching = state.selectedDate ? dated.filter(item => item.due_date.slice(0, 10) === state.selectedDate) : dated.filter(item => daysUntil(item.due_date) <= 7).sort((a, b) => daysUntil(a.due_date) - daysUntil(b.due_date)).slice(0, 4);
+  const agenda = matching.length ? matching.map(item => `<a href="${manuscriptURL(item.id)}"><span>${html(item.title)}</span><time datetime="${html(item.due_date)}">${html(item.due_date.slice(5, 10))}</time></a>`).join("") : '<p class="hint">近期没有截止任务</p>';
+  return `<div class="calendar"><div class="calendar-controls">${iconButton("上个月", "calendar-prev", "chevronLeft")}<strong>${year}年 ${month + 1}月</strong>${iconButton("下个月", "calendar-next", "chevronRight")}</div><div class="calendar-grid">${labelled}${'<span aria-hidden="true"></span>'.repeat(skip)}${cells}</div><div class="deadline-list">${agenda}</div></div>`;
+}
+
+function calendarPanel(active, overviewCalendar = false) {
+  return `<section class="panel${overviewCalendar ? " home-calendar" : ""}" aria-labelledby="calendar-title"><header class="panel-header"><h2 id="calendar-title">截止日历</h2>${linkButton("导出日历", "/api/calendar.ics", "download")}</header><div id="calendar-view">${calendar(active)}</div></section>`;
+}
+
+function libraryTable(items, compact = false) {
+  if (!items.length) {
+    return state.manuscripts.length && !compact ? empty("没有符合条件的稿件", "可修改搜索词或筛选条件。", "search") : empty(compact ? "没有待审稿件" : "稿件库为空", "导入 PDF 或审稿邀请，以及相关的补充材料。", "file", button("导入材料", "import", "plus"));
+  }
+  return `<div class="table-wrap"><table class="library-table"><thead><tr><th scope="col">稿件</th>${compact ? "" : '<th scope="col">期刊</th>'}<th scope="col">截止日期</th><th scope="col">状态</th></tr></thead><tbody>${items.map(item => `<tr><td><a class="library-title" href="${manuscriptURL(item.id)}"><span class="file-chip">${icon("file", 17)}</span><span>${html(item.title || "未命名稿件")}${item.manuscript_number || compact && item.journal ? `<small class="table-subtitle">${html(item.manuscript_number || item.journal)}</small>` : ""}</span></a></td>${compact ? "" : `<td>${html(item.journal || "未设置")}</td>`}<td>${dueLabel(item.due_date, isOpen(item))}</td><td>${statusLabel(item.status)}</td></tr>`).join("")}</tbody></table></div>`;
+}
+
+function overview() {
+  const items = state.manuscripts;
+  const active = items.filter(isOpen);
+  const urgent = active.filter(item => daysUntil(item.due_date) <= 7);
+  const queue = [...active].sort((a, b) => (daysUntil(a.due_date) - daysUntil(b.due_date)) || String(b.created_at || "").localeCompare(String(a.created_at || "")));
+  const date = localDate();
+  const weekday = new Intl.DateTimeFormat("zh-CN", {weekday: "long"}).format(new Date());
+  const metrics = [
+    ["全部稿件", items.length, "library"],
+    ["待处理", active.length, "library?filter=open"],
+    ["七天内到期或逾期", urgent.length, "deadlines"],
+    ["已提交", items.filter(item => item.status === "submitted").length, "library?filter=submitted"],
+  ];
+  return `<section class="home-intro" aria-labelledby="home-title">
+    <div class="home-intro-copy"><div class="home-date"><time datetime="${date}">${date.replaceAll("-", ".")}</time><span>${html(weekday)}</span></div>
+      <h1 id="home-title">个人审稿工作台</h1><p>跟进审稿截止，从原稿批注到审稿意见。</p>
+      <div class="home-intro-actions">${button("导入审稿材料", "import", "upload", "primary")}<a class="home-link" href="#library">浏览稿件库</a></div>
+    </div><figure class="home-study" aria-hidden="true"><img src="/assets/cyanotype-study.webp" alt="" fetchpriority="high" draggable="false"></figure>
+  </section>
+  <section class="home-metrics" aria-label="审稿概况">${metrics.map(([label, count, route]) => `<a class="home-metric" href="#${route}"><span>${label}</span><strong>${count}</strong></a>`).join("")}</section>
+  <div class="home-dashboard"><section class="panel home-queue" aria-labelledby="queue-title"><header class="panel-header"><h2 id="queue-title">待处理稿件</h2><a class="home-link" href="#library?filter=open">查看全部</a></header>${queue.length ? libraryTable(queue.slice(0, 5), true) : '<div class="home-empty"><h3>暂无待处理稿件</h3><p>导入审稿通知或 PDF 后，待审稿件会显示在此处。</p></div>'}</section>${calendarPanel(active, true)}</div>`;
+}
+
+function filteredManuscripts() {
+  const query = state.search.trim().toLowerCase();
+  const filter = state.filter;
+  const items = state.manuscripts.filter(item => (filter === "all" || (filter === "open" ? isOpen(item) : item.status === filter)) && (!query || [item.title, item.journal, item.doi, item.manuscript_number, authorText(item.authors)].join(" ").toLowerCase().includes(query)));
+  if (state.sort === "title") return items.sort((a, b) => String(a.title).localeCompare(String(b.title), "zh-CN"));
+  if (state.sort === "recent") return items.sort((a, b) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")));
+  return items.sort((a, b) => daysUntil(a.due_date) - daysUntil(b.due_date));
+}
+
+function library() {
+  return `${heading("稿件库", "搜索、筛选并打开已导入的审稿材料。")}<section class="panel"><header class="panel-header"><div class="filters"><label class="field search-field">${icon("search", 17)}<input id="library-search" type="search" aria-label="搜索稿件" placeholder="标题、期刊、稿件编号或 DOI" value="${html(state.search)}"></label><select id="library-filter" aria-label="按状态筛选">${options({all: "全部状态", open: "待处理", ...statusNames}, state.filter)}</select><select id="library-sort" aria-label="稿件排序">${options({due: "按截止日期", recent: "按最近更新", title: "按稿件标题"}, state.sort)}</select></div></header><div id="library-results">${libraryTable(filteredManuscripts())}</div></section>`;
+}
+
+function deadlines() {
+  const dated = state.manuscripts.filter(item => isOpen(item) && item.due_date).sort((a, b) => daysUntil(a.due_date) - daysUntil(b.due_date));
+  return `${heading("截止日期", "查看待处理稿件的截止日期，或同步到自己的日历。", linkButton("下载 iCalendar", "/api/calendar.ics", "download"))}<div class="overview-grid"><section class="panel"><header class="panel-header"><h2>有截止日期的稿件</h2><span class="muted small">${dated.length} 项</span></header>${dated.length ? libraryTable(dated, true) : empty("暂无已设置的截止日期", "可在稿件详情的编辑信息中设置。", "calendar")}</section>${calendarPanel(dated)}</div>`;
+}
+
+function credentialStatus(config) {
+  if (config.credential_source === "harness") return "已读取 DeepSeek Harness 本机配置。";
+  if (config.credential_source === "direct") return "当前服务进程已载入手工填写的密钥。";
+  if (config.api_key_env && typeof config.has_api_key === "boolean") {
+    const variable = `<code>${html(config.api_key_env)}</code>`;
+    return config.has_api_key ? `已读取环境变量 ${variable}。` : `服务进程未检测到 ${variable}。设置环境变量后请重启审稿台。`;
+  }
+  return config.has_api_key ? "当前服务进程已载入手工填写的密钥。" : "可填写环境变量名称。留空则使用手工填写的密钥（如有）。";
+}
+
+function settingsPage() {
+  const config = state.settings || {};
+  return `${heading("模型与设置", "配置本地模型或经授权的兼容服务。文件管理和手工批注可以直接使用。")}
+    <div class="items-grid"><section class="panel"><header class="panel-header"><h2>模型连接</h2>${config.model ? `<span class="status ${config.is_remote ? "due" : "active"}">${config.is_remote ? "远程端点" : "本地端点"}</span>` : '<span class="status">未配置</span>'}</header><div class="panel-body"><form id="settings-form" class="settings-stack"><div class="form-grid">
+    <label class="form-field">服务类型<select id="provider-select" name="provider">${options(Object.fromEntries(Object.entries(providers).map(([key, [label]]) => [key, label])), config.provider || "ollama")}</select></label>
+    <label class="form-field">请求超时（秒）<input name="timeout" type="number" min="5" max="600" value="${html(config.timeout || 120)}" required></label>
+    <label class="form-field wide">API 基础地址<input id="base-url" name="base_url" type="url" value="${html(config.base_url || "http://127.0.0.1:11434/v1")}" required placeholder="http://127.0.0.1:11434/v1"></label>
+    <label class="form-field wide">模型标识<input name="model" type="text" value="${html(config.model)}" placeholder="填写已安装或服务商提供的模型名" required></label>
+    <label class="form-field wide">密钥环境变量<input id="api-key-env" name="api_key_env" type="text" value="${html(config.api_key_env)}" placeholder="例如 DEEPSEEK_API_KEY" autocomplete="off" aria-describedby="credential-status"><span id="credential-status" class="control-hint${config.api_key_env && config.has_api_key === false ? " credential-missing" : ""}" role="status">${credentialStatus(config)}</span></label>
+    <label class="form-field wide">API 密钥<input name="api_key" type="password" autocomplete="new-password" placeholder="${config.has_api_key ? "已配置，留空保留" : "使用环境变量或按需要填入"}"><span class="control-hint">手工填写的密钥仅在当前服务进程中有效，长期使用可配置环境变量。</span></label>
+    <label class="check wide"><input type="checkbox" name="clear_key">清除本次运行中填写的 API 密钥</label>
+    </div><div class="actions"><button class="button primary" type="submit">保存设置</button>${button("测试已保存连接", "test-provider", "check")}</div><p id="settings-result" class="notice" hidden></p></form></div></section>
+    <div class="settings-stack">${inboxSettingsCard()}<section class="panel"><header class="panel-header"><h2>模型与工具接入</h2></header><div class="panel-body"><ul class="resource-list"><li><strong>Ollama 与 LM Studio</strong> 启动本机服务后，填写已安装的模型，选择对应预设地址。<br><a href="https://docs.ollama.com/api/openai-compatibility" target="_blank" rel="noopener noreferrer">Ollama 接口文档</a> · <a href="https://lmstudio.ai/docs/developer/openai-compat" target="_blank" rel="noopener noreferrer">LM Studio 接口文档</a></li><li><strong>OpenAI 兼容 API</strong> 使用支持 Chat Completions 的端点，填写基础地址、模型标识和密钥。<br><a href="https://developers.openai.com/api/reference/resources/chat" target="_blank" rel="noopener noreferrer">Chat Completions 文档</a> · <a href="https://api-docs.deepseek.com/" target="_blank" rel="noopener noreferrer">DeepSeek API 文档</a></li><li><strong>Zotero</strong> 可通过稿件详情导出的 RIS 或 BibTeX 接收文献信息。<br><a href="https://www.zotero.org/support/moving_to_zotero" target="_blank" rel="noopener noreferrer">Zotero 导入文档</a></li></ul></div></section><section class="panel"><header class="panel-header"><h2>审稿保密</h2></header><div class="panel-body"><p class="hint">请按期刊规则选择可用的模型。每次运行前需要确认材料可用于 AI。远程端点还需要当次确认，处理时会向已配置端点发送稿件文本。模型草稿和标记需人工核对后使用。</p></div></section></div></div>`;
+}
+
+function inboxSettingsCard() {
+  const current = state.inboxSettings || {};
+  const defaultPath = current.default_path ? `默认路径为 <code>${html(current.default_path)}</code>。` : "";
+  return `<section class="panel" id="inbox-settings" tabindex="-1"><header class="panel-header"><h2>PDF 收件夹</h2></header><div class="panel-body"><form id="inbox-settings-form" class="settings-stack"><p class="hint">把下载的主稿 PDF 保存到这个文件夹，打开导入窗口就能直接选择。</p><label class="form-field">收件夹路径<input name="path" type="text" value="${html(current.path)}" spellcheck="false" autocomplete="off" placeholder="填写本地文件夹的完整路径" aria-describedby="inbox-path-hint"><span id="inbox-path-hint" class="control-hint inbox-path">${defaultPath}留空后保存可恢复默认路径。</span></label><div class="actions"><button class="button primary" type="submit">保存收件夹</button>${button("恢复默认", "reset-inbox", "retry")}</div><p class="notice error" data-form-error hidden></p>${current.error ? `<p class="notice error" data-inbox-read-error>${html(current.error)}</p>` : ""}</form></div></section>`;
+}
+
+function files() {
+  return state.manuscript?.files || [];
+}
+
+function pdfFiles() {
+  return files().filter(file => (file.kind === "pdf" || file.mime === "application/pdf" || String(file.name).toLowerCase().endsWith(".pdf")) && Number(file.page_count) > 0);
+}
+
+function currentPdf() {
+  return pdfFiles().find(file => String(file.id) === String(state.fileId)) || pdfFiles()[0];
+}
+
+function issuesForFile(fileId) {
+  return (state.manuscript?.annotations || []).filter(issue => String(issue.file_id) === String(fileId));
+}
+
+function issueSeverity(issue) {
+  return Object.hasOwn(severityNames, issue.severity) ? issue.severity : "note";
+}
+
+function visibleIssues(fileId) {
+  return issuesForFile(fileId).filter(issue => state.issueFilter === "all" || issueSeverity(issue) === state.issueFilter);
+}
+
+function rectCoords(rect) {
+  const [x0, y0, x1, y1] = Array.isArray(rect) ? rect : [rect?.x0 ?? rect?.x, rect?.y0 ?? rect?.y, rect?.x1 ?? Number(rect?.x) + Number(rect?.width ?? rect?.w), rect?.y1 ?? Number(rect?.y) + Number(rect?.height ?? rect?.h)];
+  const coords = [x0, y0, x1, y1].map(Number);
+  return coords.every(Number.isFinite) ? coords.map(value => Math.max(0, Math.min(1, value))) : null;
+}
+
+function rectStyle(rect) {
+  const coords = rectCoords(rect);
+  if (!coords) return "";
+  const [x0, y0, x1, y1] = coords;
+  if (x1 <= x0 || y1 <= y0) return "";
+  return `left:${x0 * 100}%;top:${y0 * 100}%;width:${(x1 - x0) * 100}%;height:${(y1 - y0) * 100}%`;
+}
+
+function overlayMarkup(file) {
+  return visibleIssues(file.id).filter(issue => Number(issue.page) === state.page).flatMap(issue => (issue.rects || []).map((rect, index) => {
+    const style = rectStyle(rect);
+    if (!style) return "";
+    const active = String(state.annotationId) === String(issue.id);
+    return `<button type="button" class="overlay ${issueSeverity(issue)}${active ? " active" : ""}" style="${style}" data-action="issue-select" data-id="${html(issue.id)}" ${index || state.marking || state.selectingWords ? 'tabindex="-1"' : ""} aria-label="${html(`定位批注 ${issue.comment_zh || issue.comment || issue.quote || ""}`.slice(0, 110))}"></button>`;
+  })).join("");
+}
+
+function renderIssue(issue, includeJump = true) {
+  const active = String(state.annotationId) === String(issue.id);
+  const id = html(issue.id);
+  const hasAnchor = Boolean(issue.rects?.length);
+  const source = issue.source === "ai" ? "AI" : "手工";
+  const severity = issueSeverity(issue);
+  const status = Number(issue.page) > 0 ? `第 ${Number(issue.page)} 页${hasAnchor ? "" : " · 页级批注"}` : "未定位";
+  const comment = issue.comment_zh || issue.comment || issue.comment_en;
+  const english = issue.comment_en && issue.comment_en !== comment ? `<details class="issue-english"><summary>英文批注</summary><p lang="en">${html(issue.comment_en)}</p></details>` : "";
+  return `<article class="issue${active ? " active" : ""}" data-issue-id="${id}"><div class="issue-meta"><span class="status ${severity === "critical" ? "major" : severity}">${severityNames[severity]}</span><span class="small muted">${source} · ${status}</span></div>${issue.category ? `<h3>${html(issue.category)}</h3>` : ""}<p>${html(comment)}</p>${english}${issue.quote ? `<blockquote>${html(issue.quote)}</blockquote>` : ""}<div class="issue-actions">${includeJump && Number(issue.page) > 0 ? `<button type="button" class="text-button" data-action="issue-select" data-id="${id}">定位</button>` : ""}<button type="button" class="text-button" data-action="issue-edit" data-id="${id}">编辑</button><button type="button" class="text-button" data-action="issue-delete" data-id="${id}">删除</button></div></article>`;
+}
+
+function readerIssuesMarkup(file) {
+  const ordered = visibleIssues(file.id).sort((a, b) => Number(Number(a.page) !== state.page) - Number(Number(b.page) !== state.page) || Number(a.page || Infinity) - Number(b.page || Infinity));
+  if (ordered.length) return `<div class="issue-list" id="issue-list">${ordered.map(issue => renderIssue(issue)).join("")}</div>`;
+  return state.issueFilter === "all" ? empty("当前 PDF 暂无批注", "可添加页级批注，或在原页框选后标注。", "message", "", true) : empty("没有此等级的批注", "可选择其他等级或查看全部批注。", "message", "", true);
+}
+
+function readerPane() {
+  const file = currentPdf();
+  if (!file) return `<section class="panel">${empty("没有可阅读的 PDF", "可导入主稿 PDF，或在材料页查看已保存的其他附件。", "file", button("添加材料", "add-files", "plus"))}</section>`;
+  const controls = `${button(state.selectingWords ? "退出划词" : "划词翻译", "word-mode", "spark", state.selectingWords ? "primary" : "")}${button(state.marking ? "退出框选" : "框选批注", "mark-toggle", "edit", state.marking ? "primary" : "")}${iconButton("查看本页文本", "page-text", "file")}`;
+  const selectionBar = state.selectingWords ? `<div class="reader-selection"><span id="selection-message" role="status">正在读取文字层…</span><div class="actions"><button id="selection-run" type="button" class="button primary" data-action="translate-selection" disabled>翻译所选文字</button>${button("清除选区", "clear-selection")}</div></div>` : "";
+  return `<div class="reader-grid">
+    <section class="panel reader" aria-label="PDF 阅读器">
+      <div class="reader-toolbar"><select id="reader-file" aria-label="选择 PDF">${pdfFiles().map(item => option(item.id, item.name, file.id)).join("")}</select>
+        <div class="actions">${iconButton("上一页", "page-prev", "chevronLeft", state.page <= 1)}<label class="reader-page-number"><input id="page-number" aria-label="页码" type="number" min="1" max="${Number(file.page_count)}" value="${state.page}"><span> / ${Number(file.page_count)}</span></label>${iconButton("下一页", "page-next", "chevronRight", state.page >= Number(file.page_count))}</div>
+        <div class="actions">${iconButton("缩小", "zoom-out", "minus", state.zoom <= 40)}<span class="small muted" aria-label="缩放比例">${state.zoom}%</span>${iconButton("放大", "zoom-in", "plus", state.zoom >= 220)}</div>
+        <div class="actions">${controls}</div>
+      </div>
+      ${state.marking ? '<div class="notice" role="status">在页面上拖动鼠标框选区域，松开后填写批注。</div>' : ""}
+      ${selectionBar}
+      <div id="reader-scroll" class="reader-scroll"><div id="reader-sheet" class="reader-sheet${state.marking ? " marking" : ""}${state.selectingWords ? " selecting-words" : ""}" style="width:${state.zoom}%"><img id="reader-image" src="${fileAPI(file.id)}/pages/${state.page}/image" alt="${html(file.name)}第 ${state.page} 页" draggable="false"><div id="reader-annotations" class="reader-layer">${overlayMarkup(file)}</div><div class="reader-layer" id="reader-word-highlights" aria-hidden="true"></div></div><p id="reader-error" class="notice error" hidden>页面预览加载失败。可在材料页打开原始文件。</p></div>
+    </section>
+    <section class="panel" aria-label="PDF 批注"><header class="panel-header"><h2>批注</h2>${button("页级批注", "issue-add", "plus")}</header>
+      <div class="reader-issue-filter"><label class="form-field">问题等级<select id="reader-issue-filter">${options({all: "全部批注", ...severityNames}, state.issueFilter)}</select></label><span class="small muted" id="reader-issue-count" role="status">${visibleIssues(file.id).length} / ${issuesForFile(file.id).length} 条</span></div>
+      <div id="reader-issue-results">${readerIssuesMarkup(file)}</div>
+    </section></div>`;
+}
+
+function formattedBytes(value) {
+  const bytes = Number(value);
+  if (!Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 ** 2) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+}
+
+function materialsPane() {
+  const item = state.manuscript;
+  const list = files().map(file => {
+    const pdf = pdfFiles().some(candidate => String(candidate.id) === String(file.id));
+    const base = fileAPI(file.id);
+    const previewText = file.kind === "document" && file.page_count > 0;
+    const displayKind = kindNames[file.kind] || ({document: "文本稿件", invitation: "审稿邀请"}[file.kind]) || "附件";
+    return `<div class="file-row"><span class="file-chip">${icon("file", 16)}</span><div class="file-name"><strong>${html(file.name)}</strong><small>${html([displayKind, formattedBytes(file.size), file.page_count ? `${file.page_count} 页` : "", file.error].filter(Boolean).join(" · "))}</small></div><div class="actions">${pdf ? `<button class="button" type="button" data-action="open-pdf" data-id="${html(file.id)}">阅读</button>${linkButton("带批注 PDF", `${base}/annotated.pdf`, "download")}` : ""}${previewText ? `<button type="button" class="button" data-action="open-text" data-id="${html(file.id)}">查看文本</button>` : ""}${linkButton("原始文件", `${base}/original`, "download", pdf)}</div></div>`;
+  }).join("");
+  return `<div class="items-grid"><section class="panel"><header class="panel-header"><h2>审稿材料</h2>${button("添加材料", "add-files", "plus")}</header><div class="panel-body file-list">${list || empty("没有材料", "导入稿件、审稿邀请或补充文件。", "file", "", true)}</div></section><section class="panel"><header class="panel-header"><h2>文献信息</h2>${button("编辑", "edit-metadata", "edit")}</header><div class="panel-body"><dl class="metadata-grid">${[["期刊", item.journal], ["稿件编号", item.manuscript_number], ["作者", authorText(item.authors)], ["DOI", item.doi], ["审稿截止日期", item.due_date?.slice(0, 10)], ["邀请回复期限", item.reply_due_date?.slice(0, 10)], ["日期要求", item.date_requirements], ["标签", item.tags], ["摘要", item.abstract], ["私人备注", item.notes]].map(([key, value]) => `<dt>${key}</dt><dd>${html(value || "未填写")}</dd>`).join("")}</dl><div class="actions">${linkButton("导出 RIS", `${manuscriptAPI()}/bibliography?format=ris`, "download")}${linkButton("导出 BibTeX", `${manuscriptAPI()}/bibliography?format=bib`, "download")}</div></div></section></div>`;
+}
+
+function artifactsOf(kind) {
+  return (state.manuscript?.artifacts || []).filter(artifact => artifact.kind === kind || kind === "review" && artifact.kind === "report");
+}
+
+function artifactSelector(list, label) {
+  if (!list.length) return "";
+  return `<select id="artifact-select" class="artifact-select" aria-label="${label}">${list.map(item => option(item.id, [formatDateTime(item.created_at), item.model || "手工模板", item.language].filter(Boolean).join(" · ") || "已生成版本", state.artifactId)).join("")}</select>`;
+}
+
+function artifactExports(id, formats, includeEditor = false) {
+  return formats.map(format => linkButton(format === "md" ? "Markdown" : format.toUpperCase(), `${artifactAPI(id)}/download?format=${format}${includeEditor ? "&include_editor=true" : ""}`, "download")).join("");
+}
+
+function frontMatterMarkup(matter) {
+  if (!matter || !Object.keys(matter).length) return "";
+  const title = matter.title || {};
+  const abstract = matter.abstract || {};
+  const keywordList = values => Array.isArray(values) ? values : values ? [values] : [];
+  const keywords = keywordList(matter.keywords?.translation);
+  const originalKeywords = keywordList(matter.keywords?.source);
+  const original = [title.source, originalKeywords.length, abstract.source].some(Boolean) ? `<details class="translation-original"><summary>对照原文</summary><dl>${title.source ? `<dt>题目</dt><dd>${html(title.source)}</dd>` : ""}${originalKeywords.length ? `<dt>关键词</dt><dd>${html(originalKeywords.join("；"))}</dd>` : ""}${abstract.source ? `<dt>摘要</dt><dd>${html(abstract.source)}</dd>` : ""}</dl></details>` : "";
+  const untranslated = source => source ? "未生成译文" : "原文中未提取到该字段";
+  return `<section class="translation-front" aria-label="题目、关键词和摘要译文">
+    <div class="translation-title"><p class="translation-label">题目</p><h3>${html(title.translation || untranslated(title.source))}</h3></div>
+    <div class="translation-field"><h3>关键词</h3>${keywords.length ? `<ul class="translation-keywords">${keywords.map(keyword => `<li>${html(keyword)}</li>`).join("")}</ul>` : `<p class="muted">${untranslated(originalKeywords.length)}</p>`}</div>
+    <div class="translation-field"><h3>摘要</h3><p class="translation-copy${abstract.translation ? "" : " muted"}">${html(abstract.translation || untranslated(abstract.source))}</p></div>
+    ${original}
+  </section>`;
+}
+
+function translationPane() {
+  const versions = artifactsOf("translation");
+  const artifact = state.artifact;
+  const startFront = button("翻译题目、关键词和摘要", "start-translate", "spark", "primary");
+  const startFull = button("翻译全文", "start-translate-full", "file");
+  if (!versions.length) return `<section class="panel translation">${empty("暂无译文", "可先生成中文题目、关键词和摘要，也可按原稿页码翻译全文。", "layers", `<div class="actions centered">${startFront}${startFull}</div>`)}</section>`;
+  if (!artifact || String(artifact.id) !== String(state.artifactId)) return `<section class="panel"><div class="panel-body loading">正在读取译文…</div></section>`;
+  const pages = Array.isArray(artifact.data?.pages) ? artifact.data.pages : [];
+  const page = pages.find(item => Number(item.page) === state.translationPage) || pages[0];
+  const coverage = artifact.data?.coverage || {};
+  const total = Number(coverage.total_pages || pages.length);
+  const translated = Number(coverage.translated_pages ?? pages.filter(item => item.text).length);
+  const source = files().find(item => String(item.id) === String(artifact.file_id));
+  const scope = artifact.data?.scope || (pages.length ? "full" : "front_matter");
+  const summary = frontMatterMarkup(artifact.data?.front_matter);
+  const body = page ? `<section class="translation-full" aria-label="全文逐页译文"><div class="translation-page-tools"><div><h3>全文译文</h3><p class="hint">已翻译 ${translated} / ${total} 页</p></div><div class="actions"><label class="form-field translation-page">原稿页码<select id="translation-page">${pages.map(item => option(item.page, `第 ${item.page} 页`, page.page)).join("")}</select></label>${source ? `<button type="button" class="button" data-action="open-text" data-id="${html(source.id)}" data-page="${Number(page.page)}">查看本页原文</button>` : ""}</div></div><p class="translation-copy">${html(page.text || "本页未生成译文，请查阅原始文件。")}</p></section>` : "";
+  return `<section class="panel translation"><header class="panel-header"><div><h2>译文</h2><p class="hint translation-version-label">${html([translationScopeNames[scope], artifact.language].filter(Boolean).join(" · "))}</p></div><div class="actions translation-controls">${artifactSelector(versions, "选择翻译版本")}${startFront}${startFull}</div></header><div class="panel-body"><div class="actions translation-exports">${artifactExports(artifact.id, ["md", "pdf", "docx"])}</div>${summary}${body}${summary || body ? "" : '<p class="notice">该版本没有可显示的译文。</p>'}</div></section>`;
+}
+
+function reviewEvidence(artifact) {
+  const coverage = artifact?.data?.coverage;
+  const unverified = (artifact?.data?.issues || []).filter(issue => issue.verified === false);
+  const details = coverage?.total_pages ? `<p class="notice spaced">已审读 ${Number(coverage.reviewed_pages || 0)} / ${Number(coverage.total_pages)} 页，${Number(coverage.verified_issues || 0)} 条原文引用已匹配，${Number(coverage.pdf_located_issues || 0)} 条已定位到 PDF。${coverage.missing_pages?.length ? `缺少文字层的页码：${html(coverage.missing_pages.join("、"))}。` : ""}</p>` : "";
+  const list = unverified.length ? `<details class="spaced"><summary class="small">待核验问题（${unverified.length}）</summary><p class="hint spaced">以下条目未匹配到可核验的原文，需对照原稿确认。</p><div class="issue-list">${unverified.map(issue => `<article class="issue"><div class="issue-meta"><span class="status minor">待核验</span>${issue.page ? `<span class="small muted">第 ${html(issue.page)} 页</span>` : ""}</div>${issue.category ? `<h3>${html(issue.category)}</h3>` : ""}<p>${html(issue.comment)}</p>${issue.quote ? `<blockquote>${html(issue.quote)}</blockquote>` : ""}${issue.request ? `<p>${html(issue.request)}</p>` : ""}</article>`).join("")}</div></details>` : "";
+  return `${details}${list}`;
+}
+
+function reportPane() {
+  const versions = artifactsOf("review");
+  const artifact = state.artifact;
+  const controls = `<div class="actions">${button("从模板生成", "create-report", "plus")}${button("运行 AI 审稿", "start-review", "spark", versions.length ? "" : "primary")}</div>`;
+  if (!versions.length) return `<section class="panel"><div class="empty"><div class="empty-icon">${icon("message", 26)}</div><h3>暂无审稿意见</h3><p>从固定模板起草，也可由 AI 汇总问题，再人工修订。</p><div class="actions centered">${controls}</div></div></section>`;
+  if (!artifact || String(artifact.id) !== String(state.artifactId)) return `<section class="panel"><div class="panel-body loading">正在读取审稿意见…</div></section>`;
+  const session = reviewSessions.get(artifact.id);
+  return `<div class="report-workbench"><section class="panel"><header class="panel-header"><div class="actions"><h2>审稿意见</h2>${artifactSelector(versions, "选择审稿意见版本")}</div>${controls}</header><div class="panel-body report-overview">${reviewEvidence(artifact)}${session?.error ? `<div class="notice error report-session-error">${html(session.error)} ${button("重试读取候选", "review-candidates-retry", "retry")}</div>` : ""}</div></section>${session?.data ? reviewWorkbench(session) : ""}${reportEditor(artifact, !session?.data?.issues?.length)}</div>`;
+}
+
+function reportEditor(artifact, openByDefault) {
+  const markdown = state.drafts.get(artifact.id) ?? (artifact.data?.markdown || artifact.markdown || "");
+  return `<section class="panel report-editor" id="report-editor"><details id="report-editor-toggle"${openByDefault || openReportEditors.has(artifact.id) || state.drafts.has(artifact.id) ? " open" : ""}><summary>编辑与导出当前版本</summary><div class="panel-body"><p class="hint">作者版导出只包含给作者的内容，编辑保密意见可另行导出。</p><form id="report-form" class="spaced"><label class="form-field">Markdown 审稿意见<textarea id="report-markdown" name="markdown" class="report-area" spellcheck="false" required>${html(markdown)}</textarea></label><div class="actions spaced"><button class="button primary" type="submit">保存修订</button>${artifactExports(artifact.id, ["md", "docx", "pdf"])}</div></form><details class="spaced"><summary class="small">含编辑保密意见 · 私下使用</summary><div class="actions spaced">${artifactExports(artifact.id, ["md", "docx", "pdf"], true)}</div></details></div></details></section>`;
+}
+
+function issueLanguage(issue, language) {
+  const requested = issue[`comment_${language}`];
+  if (requested) return requested;
+  if (!issue.comment_zh && !issue.comment_en && issue.comment) {
+    const sourceLanguage = /[\u3400-\u9fff]/.test(issue.comment) ? "zh" : "en";
+    if (sourceLanguage === language) return issue.comment;
+  }
+  return "";
+}
+
+function candidateCard(issue, session) {
+  const style = issue.severity === "critical" ? "major" : ["major", "minor", "info"].includes(issue.severity) ? issue.severity : "";
+  const where = issue.page ? `第 ${Number(issue.page)} 页` : "";
+  const languages = session.display_language === "bilingual" ? ["zh", "en"] : [session.display_language];
+  const comment = languages.map(language => {
+    const message = issueLanguage(issue, language);
+    if (!message) return "";
+    const revision = issue[`request_${language}`] || (languages.length === 1 ? issue.request : "");
+    return `<div${session.display_language === "bilingual" ? ` lang="${language === "zh" ? "zh-CN" : "en"}"` : ""}>${session.display_language === "bilingual" ? `<span class="review-lang-label">${language === "zh" ? "中文" : "English"}</span>` : ""}<p>${html(message)}</p>${revision ? `<p class="review-request"${session.include_requests ? "" : " hidden"}><strong>${language === "zh" ? "建议修改 " : "Suggested revision "}</strong>${html(revision)}</p>` : ""}</div>`;
+  }).join("");
+  const index = html(issue.key);
+  return `<article class="review-candidate"><div class="review-candidate-meta"><label class="check review-candidate-check"><input type="checkbox" form="review-compose" name="review_issue" value="${index}"${session.selected.has(issue.key) ? " checked" : ""}><span class="status ${style}">${html(severityNames[issue.severity] || "意见")}</span><span class="review-candidate-category">${html(issue.category || (issue.source === "manual" ? "手工批注" : "审稿意见"))}</span></label><small class="muted">${html([issue.source === "manual" ? "手工" : "AI", where].filter(Boolean).join(" · "))}</small></div><div class="review-candidate-text${session.display_language === "bilingual" ? " paired" : ""}">${comment || '<p class="hint">该语言版本待补齐。</p>'}</div>${issue.quote ? `<details class="review-quote"><summary>原文证据</summary><blockquote>${html(issue.quote)}</blockquote></details>` : ""}</article>`;
+}
+
+function reviewWorkbench(session) {
+  const candidates = session.data.issues || [];
+  const primary = candidates.filter(issue => issue.recommended);
+  const additional = candidates.filter(issue => !issue.recommended);
+  const hasSelection = session.selected.size > 0;
+  const showZh = session.display_language !== "en";
+  const showEn = session.display_language !== "zh";
+  const selectedAdditions = additional.some(issue => session.selected.has(issue.key));
+  const candidateList = candidates.length ? `${primary.map(issue => candidateCard(issue, session)).join("")}${additional.length ? `<details class="review-additional"${selectedAdditions || !primary.length ? " open" : ""}><summary>其他候选意见（${additional.length}）</summary><div>${additional.map(issue => candidateCard(issue, session)).join("")}</div></details>` : ""}` : '<p class="hint">本版本还没有可选意见。可运行 AI 审稿，或从 PDF 批注起草。</p>';
+  return `<div class="review-board">
+    <section class="panel review-candidates"><header class="panel-header">
+      <div><h2>候选意见</h2><p id="review-selection" class="hint" aria-live="polite">已选 ${session.selected.size} / ${candidates.length}</p></div>
+      <div class="actions">${candidates.length ? `${button("恢复建议选择", "review-reset-selection")}${button("清空选择", "review-clear-selection")}` : ""}</div>
+    </header><div class="panel-body review-card-stack">${candidateList}</div></section>
+    <section class="panel review-config"><header class="panel-header"><h2>起草设置</h2></header><div class="panel-body">
+      <form id="review-compose" class="settings-stack">
+        <div class="form-grid">
+          <label class="form-field">意见语言<select name="display_language" id="review-language">${options(reportLanguages, session.display_language)}</select></label>
+          <label class="form-field">审稿结论<select name="recommendation">${options(reportDecisions, session.recommendation)}</select></label>
+        </div>
+        <label class="check"><input type="checkbox" name="include_requests"${session.include_requests ? " checked" : ""}>附带逐条修改建议</label>
+        <div class="actions">
+          <button type="submit" class="button primary"${hasSelection ? "" : " disabled"}>${icon("file", 16)}生成选中意见草稿</button>
+          <button type="button" class="button" data-action="review-bilingual"${candidates.length ? "" : " disabled"}>${icon("spark", 16)}精简并生成双语</button>
+        </div>
+        <p class="notice error" data-form-error hidden></p>
+        <label class="form-field"${showZh ? "" : " hidden"}>中文短摘要<textarea name="summary_zh" rows="2" spellcheck="false">${html(session.summary_zh)}</textarea></label>
+        <label class="form-field"${showEn ? "" : " hidden"}>英文短摘要<textarea name="summary_en" rows="2" spellcheck="false">${html(session.summary_en)}</textarea></label>
+      </form></div></section>
+  </div>`;
+}
+
+function jobsMarkup() {
+  const jobs = state.manuscript?.jobs || [];
+  if (!jobs.length) return "";
+  const job = jobs.find(item => activeStates.has(item.state)) || jobs[0];
+  const active = activeStates.has(job.state);
+  const status = {queued: "已排队", running: "处理中", completed: "已完成", failed: "失败", cancelled: "已取消"}[job.state] || job.state;
+  const progress = Math.max(0, Math.min(1, Number(job.progress) || 0));
+  const detail = job.error || job.message || "";
+  return `<div class="notice job-banner${job.state === "failed" ? " error" : ""}" role="status"><div class="work-progress"><strong>${html(modeNames[job.mode] || "自动化任务")} · ${html(status)}</strong>${active ? `<progress value="${progress}" max="1" aria-label="任务进度"></progress><span>${Math.round(progress * 100)}%</span>` : ""}${detail && detail !== status ? `<span>${html(detail)}</span>` : ""}</div>${active ? `<button class="button" type="button" data-action="cancel-job" data-id="${html(job.id)}">取消任务</button>` : ""}</div>`;
+}
+
+function manuscriptPage() {
+  const item = state.manuscript;
+  const tabs = [["pdf", "PDF 与批注"], ["materials", "材料与文献信息"], ["translation", "翻译"], ["report", "审稿意见"]];
+  const content = state.tab === "materials" ? materialsPane() : state.tab === "translation" ? translationPane() : state.tab === "report" ? reportPane() : readerPane();
+  return `<section class="page-heading detail-heading"><div><h1>${html(item.title || "未命名稿件")}</h1><div class="detail-meta">${item.journal ? `<span>${html(item.journal)}</span>` : ""}${item.manuscript_number ? `<span>${html(item.manuscript_number)}</span>` : ""}${statusLabel(item.status)}<span>${icon("calendar", 16)} ${dueLabel(item.due_date, isOpen(item))}</span></div></div><div class="actions">${button("编辑信息", "edit-metadata", "edit")}${button("自动化处理", "start-full", "spark", "primary")}</div></section><div id="job-banner">${jobsMarkup()}</div><nav class="tabs" aria-label="稿件工作区">${tabs.map(([key, name]) => `<a href="${manuscriptURL(item.id, key)}" class="tab"${state.tab === key ? ' aria-current="page"' : ""}>${name}</a>`).join("")}</nav><div id="manuscript-pane">${content}</div>`;
+}
+
+function displayError(error) {
+  main.innerHTML = `<section class="panel">${empty("读取失败", error.message, "retry", button("重试", "retry", "retry"))}</section>`;
+}
+
+function renderMain() {
+  renderShell();
+  main.setAttribute("aria-busy", "false");
+  main.innerHTML = state.route === "library" ? library() : state.route === "deadlines" ? deadlines() : state.route === "settings" ? settingsPage() : state.route === "manuscript" ? manuscriptPage() : overview();
+  if (state.route === "manuscript") wirePageImage();
+}
+
+function wirePageImage() {
+  const image = document.querySelector("#reader-image");
+  if (image) {
+    const imageError = () => {
+      if (!image.isConnected) return;
+      document.querySelector("#reader-error").hidden = false;
+      image.parentElement.hidden = true;
+    };
+    image.addEventListener("error", imageError, {once: true});
+    if (image.complete && !image.naturalWidth) imageError();
+    if (state.selectingWords) prepareWordSelection(image.parentElement, currentPdf(), state.page);
+  }
+}
+
+function setManuscript(data) {
+  state.manuscript = data;
+  const file = currentPdf();
+  if (file) {
+    if (String(state.fileId) !== String(file.id)) state.page = 1;
+    state.fileId = String(file.id);
+    if (!Number.isFinite(state.page) || state.page < 1 || state.tab === "pdf" && state.page > Number(file.page_count)) state.page = 1;
+  } else {
+    state.fileId = "";
+    state.page = 1;
+  }
+}
+
+async function loadArtifact(preferredId = "") {
+  if (!state.manuscript || !["report", "translation"].includes(state.tab)) return;
+  const versions = artifactsOf(state.tab === "report" ? "review" : "translation");
+  const preferred = versions.find(item => String(item.id) === String(preferredId || state.artifactId));
+  const id = preferred?.id ?? versions[0]?.id;
+  if (id === undefined) {
+    state.artifactId = "";
+    state.artifact = null;
+    return;
+  }
+  const manuscriptId = state.manuscript.id;
+  const tab = state.tab;
+  state.artifactId = id;
+  const data = String(state.artifact?.id) === String(id) ? state.artifact : await api(artifactAPI(id));
+  if (tab === state.tab && manuscriptId === state.manuscript?.id && id === state.artifactId) {
+    state.artifact = data;
+    if (tab === "report") await loadReviewCandidates(data.id);
+  }
+}
+
+function setReviewSession(id, data) {
+  const current = reviewSessions.get(id);
+  const valid = new Set((data.issues || []).map(issue => issue.key));
+  const defaultSelection = data.selected || (data.issues || []).filter(issue => issue.recommended).map(issue => issue.key);
+  const dirty = current?.dirty || new Set();
+  const selected = [...(dirty.has("selected") ? current.selected : defaultSelection)].filter(key => valid.has(key));
+  const read = (key, value) => dirty.has(key) ? current[key] : value;
+  const sourceSummary = data.summary || "";
+  const legacyIsZh = /[\u3400-\u9fff]/.test(sourceSummary);
+  reviewSessions.set(id, {
+    data, selected: new Set(selected), dirty,
+    display_language: read("display_language", Object.hasOwn(reportLanguages, data.display_language) ? data.display_language : "bilingual"),
+    include_requests: read("include_requests", data.include_requests === true),
+    summary_zh: read("summary_zh", data.summary_zh || (legacyIsZh ? sourceSummary : "")),
+    summary_en: read("summary_en", data.summary_en || (!legacyIsZh ? sourceSummary : "")),
+    recommendation: read("recommendation", Object.hasOwn(reportDecisions, data.recommendation) ? data.recommendation : "undecided"),
+  });
+}
+
+async function loadReviewCandidates(id) {
+  try { setReviewSession(id, await api(`${artifactAPI(id)}/candidates`)); }
+  catch (error) { reviewSessions.set(id, {...reviewSessions.get(id), error: error.message}); }
+}
+
+function activeReviewSession() {
+  return state.tab === "report" ? reviewSessions.get(state.artifact?.id) : null;
+}
+
+function updateReviewSelection(session) {
+  document.querySelector("#review-selection").textContent = `已选 ${session.selected.size} / ${(session.data.issues || []).length}`;
+  document.querySelector('#review-compose button[type="submit"]').disabled = session.selected.size === 0;
+}
+
+function resetReviewSelection(restore) {
+  const session = activeReviewSession();
+  if (!session?.data) return;
+  session.selected = new Set(restore ? session.data.issues.filter(issue => issue.recommended).map(issue => issue.key) : []);
+  session.dirty.add("selected");
+  for (const field of document.querySelectorAll('[name="review_issue"]')) field.checked = session.selected.has(field.value);
+  updateReviewSelection(session);
+}
+
+async function composeReview() {
+  const session = activeReviewSession();
+  if (!session?.selected.size) throw new Error("请至少选择一条审稿意见。");
+  const id = state.artifact.id;
+  const ticket = routeTicket;
+  const body = {
+    selected: [...session.selected], display_language: session.display_language, include_requests: session.include_requests,
+    summary_zh: session.summary_zh.trim(), summary_en: session.summary_en.trim(), recommendation: session.recommendation,
+  };
+  const draft = await api(`${artifactAPI(id)}/compose`, {method: "POST", body});
+  if (ticket !== routeTicket || state.artifact?.id !== id) return;
+  if (!draft?.id) throw new Error("未收到新草稿的版本编号。");
+  openReportEditors.add(draft.id);
+  state.artifactId = draft.id;
+  state.artifact = draft;
+  await refreshDetail();
+  if (ticket === routeTicket) document.querySelector("#report-editor")?.scrollIntoView({block: "start"});
+  toastMessage("审稿意见已生成，可继续编辑新草稿。");
+}
+
+async function bilingualReview() {
+  const session = activeReviewSession();
+  const id = state.artifact?.id;
+  if (!session?.selected.size) throw new Error("请先选择要精简并生成双语的意见。");
+  const ticket = routeTicket;
+  const config = await api("/api/settings");
+  if (ticket !== routeTicket || state.artifact?.id !== id) return;
+  if (!config?.model || !config.base_url) {
+    modal("先配置模型", `<p class="hint">保存模型设置后可补齐所选意见和摘要的双语文本。</p><div class="actions spaced"><a class="button primary" href="#settings" id="review-open-settings">打开模型设置</a>${button("关闭", "dialog-close")}</div>`);
+    dialog.querySelector("#review-open-settings").addEventListener("click", () => dialog.close());
+    return;
+  }
+  const provider = providers[config.provider]?.[0] || "所选模型";
+  modal("精简所选意见和摘要", `<form id="review-bilingual-form"><p class="hint">${html(config.model)} · 已选 ${session.selected.size} 条</p><label class="check spaced"><input type="checkbox" required>我已确认期刊允许对该稿件使用所选 AI 服务。</label>${config.is_remote ? `<label class="check spaced"><input type="checkbox" required>我同意将本次选中的意见和摘要文本发送至 ${html(provider)}。</label>` : ""}<p class="hint spaced" id="review-bilingual-progress" role="status" hidden>正在精简并生成中英文文本…</p>${submitRow("精简并生成双语")}</form>`);
+  const form = dialog.querySelector("form");
+  form.addEventListener("submit", event => handleForm(event, async () => {
+    const progress = form.querySelector("#review-bilingual-progress");
+    progress.hidden = false;
+    try {
+      const data = await api(`${artifactAPI(id)}/bilingual`, {method: "POST", body: {selected: [...session.selected], allow_ai: true, allow_remote: config.is_remote === true}});
+      setReviewSession(id, data);
+      if (ticket === routeTicket && state.artifact?.id === id) renderPane();
+      if (form.isConnected) dialog.close();
+      toastMessage("精简后的双语文本已更新。");
+    } finally {
+      progress.hidden = true;
+    }
+  }));
+}
+
+async function route() {
+  clearTimeout(pollTimeout);
+  const ticket = ++routeTicket;
+  const hash = location.hash.slice(1) || "overview";
+  const [path, rawQuery = ""] = hash.split("?");
+  const [routeName, rawId, tab] = path.split("/");
+  state.route = ["library", "deadlines", "settings"].includes(routeName) ? routeName : routeName === "manuscript" && rawId ? "manuscript" : "overview";
+  if (state.route === "library") state.filter = new URLSearchParams(rawQuery).get("filter") || "all";
+  if (state.route === "manuscript") {
+    const id = decodeURIComponent(rawId);
+    if (String(state.manuscript?.id) !== id) {
+      state.fileId = "";
+      state.page = 1;
+      state.zoom = 100;
+      state.annotationId = "";
+      state.issueFilter = "all";
+      state.selectingWords = false;
+      state.wordSelection = null;
+      state.artifact = null;
+      state.artifactId = "";
+      state.translationPage = 1;
+      state.manuscript = null;
+    }
+    const nextTab = ["materials", "translation", "report"].includes(tab) ? tab : "pdf";
+    if (state.tab !== nextTab) {
+      state.marking = false;
+      state.selectingWords = false;
+      state.wordSelection = null;
+    }
+    state.tab = nextTab;
+  }
+  renderShell();
+  main.setAttribute("aria-busy", "true");
+  try {
+    const request = state.route === "manuscript" ? api(`/api/manuscripts/${encodeURIComponent(decodeURIComponent(rawId))}`) : state.route === "settings" ? Promise.all([api("/api/settings"), api("/api/inbox/settings").catch(error => ({error: error.message}))]) : api("/api/manuscripts");
+    const data = await request;
+    if (ticket !== routeTicket) return;
+    if (state.route === "manuscript") {
+      setManuscript(data);
+      await loadArtifact();
+    } else if (state.route === "settings") [state.settings, state.inboxSettings] = data;
+    else state.manuscripts = Array.isArray(data) ? data : data?.items || [];
+    if (ticket === routeTicket) {
+      renderMain();
+      if (state.route === "settings" && new URLSearchParams(rawQuery).get("section") === "inbox") document.querySelector("#inbox-settings")?.focus();
+      schedulePoll();
+    }
+  } catch (error) {
+    if (ticket === routeTicket) displayError(error);
+  } finally {
+    if (ticket === routeTicket) main.setAttribute("aria-busy", "false");
+  }
+}
+
+function renderPane() {
+  const pane = document.querySelector("#manuscript-pane");
+  if (!pane || state.route !== "manuscript") return;
+  pane.innerHTML = state.tab === "materials" ? materialsPane() : state.tab === "translation" ? translationPane() : state.tab === "report" ? reportPane() : readerPane();
+  wirePageImage();
+}
+
+function rerenderReader() {
+  const previous = document.querySelector("#reader-scroll");
+  if (!previous) { renderPane(); return; }
+  const {scrollTop, scrollLeft} = previous;
+  renderPane();
+  const viewport = document.querySelector("#reader-scroll");
+  const image = viewport?.querySelector("img");
+  const restore = () => { viewport.scrollTop = scrollTop; viewport.scrollLeft = scrollLeft; };
+  if (image?.complete) restore();
+  else image?.addEventListener("load", restore, {once: true});
+}
+
+function updateIssueFilter(value) {
+  state.issueFilter = value;
+  const file = currentPdf();
+  if (!file) return;
+  const visible = visibleIssues(file.id);
+  if (!visible.some(issue => String(issue.id) === String(state.annotationId))) state.annotationId = "";
+  document.querySelector("#reader-annotations").innerHTML = overlayMarkup(file);
+  document.querySelector("#reader-issue-results").innerHTML = readerIssuesMarkup(file);
+  document.querySelector("#reader-issue-count").textContent = `${visible.length} / ${issuesForFile(file.id).length} 条`;
+}
+
+function updateLibrary() {
+  const results = document.querySelector("#library-results");
+  if (results) results.innerHTML = libraryTable(filteredManuscripts());
+}
+
+function updateCalendar() {
+  const target = document.querySelector("#calendar-view");
+  if (target) target.innerHTML = calendar(state.manuscripts.filter(isOpen));
+}
+
+function renderJobs() {
+  const jobs = document.querySelector("#job-banner");
+  if (jobs) jobs.innerHTML = jobsMarkup();
+}
+
+function schedulePoll() {
+  clearTimeout(pollTimeout);
+  if (state.route !== "manuscript" || !state.manuscript) return;
+  const job = state.manuscript.jobs?.find(item => activeStates.has(item.state));
+  if (job) pollTimeout = setTimeout(() => pollJob(job.id), 1350);
+}
+
+async function pollJob(jobId) {
+  const ticket = routeTicket;
+  try {
+    const job = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+    if (ticket !== routeTicket || state.route !== "manuscript") return;
+    if (!activeStates.has(job.state)) {
+      await refreshDetail({replaceArtifact: true});
+      if (job.state === "completed") toastMessage("自动化任务已完成，可以打开翻译或审稿意见。");
+    } else {
+      state.manuscript.jobs = state.manuscript.jobs.map(item => String(item.id) === String(job.id) ? {...item, ...job} : item);
+      renderJobs();
+    }
+  } catch (error) {
+    if (ticket === routeTicket) toastMessage(error.message, true);
+  } finally {
+    if (ticket === routeTicket) schedulePoll();
+  }
+}
+
+async function refreshDetail({replaceArtifact = false} = {}) {
+  const ticket = routeTicket;
+  const data = await api(manuscriptAPI());
+  if (ticket !== routeTicket || state.route !== "manuscript") return;
+  setManuscript(data);
+  if (replaceArtifact && !state.drafts.has(state.artifactId)) {
+    state.artifact = null;
+    state.artifactId = "";
+  }
+  await loadArtifact();
+  if (ticket === routeTicket) renderMain();
+}
+
+function modal(title, content) {
+  dialog.innerHTML = `<header class="panel-header"><h2 id="dialog-title">${html(title)}</h2>${iconButton("关闭", "dialog-close", "close")}</header><div class="panel-body">${content}</div>`;
+  dialog.setAttribute("aria-labelledby", "dialog-title");
+  if (!dialog.open) dialog.showModal();
+}
+
+function formRow(label, name, value = "", attributes = "", wide = false) {
+  return `<label class="form-field${wide ? " wide" : ""}">${html(label)}<input type="text" name="${name}" value="${html(value)}" ${attributes}></label>`;
+}
+
+function textRow(label, name, value, wide = true) {
+  return `<label class="form-field${wide ? " wide" : ""}">${html(label)}<textarea name="${name}">${html(value)}</textarea></label>`;
+}
+
+function submitRow(label) {
+  return `<div class="form-actions"><button type="submit" class="button primary">${html(label)}</button>${button("取消", "dialog-close")}</div><p class="notice error spaced" data-form-error hidden></p>`;
+}
+
+function importModal(append = false) {
+  const importLabel = append ? "添加到当前稿件" : "导入到稿件库";
+  modal(append ? "添加审稿材料" : "导入审稿材料", `<form id="import-form">
+    <section class="inbox-picker" aria-labelledby="inbox-title"><div class="inbox-picker-head"><div><h3 id="inbox-title">从 PDF 收件夹选择</h3><p id="inbox-picker-path" class="hint inbox-path"></p></div><div class="actions"><button id="inbox-refresh" type="button" class="button">${icon("retry", 16)}刷新列表</button><a id="inbox-setup-link" class="text-button" href="#settings?section=inbox">设置路径</a></div></div><label id="inbox-search-field" class="field search-field" hidden>${icon("search", 17)}<input id="inbox-search" type="search" maxlength="150" aria-label="按文件名搜索 PDF" placeholder="按文件名搜索 PDF"></label><p id="inbox-picker-status" class="hint" role="status"></p><div id="inbox-picker-list" class="inbox-file-list" hidden></div><div class="inbox-selected" id="inbox-selected" hidden><span class="hint" id="inbox-selected-count" role="status"></span><button id="inbox-clear" type="button" class="text-button">清除所选</button></div></section>
+    <label class="dropzone import-dropzone" id="dropzone">${icon("upload", 20)}<span><strong>拖放或选择其他文件</strong><span class="hint">PDF、Word、ZIP、EML、HTML、TXT 和补充材料</span></span><input id="upload-input" type="file" multiple aria-label="选择审稿材料"></label>
+    <ul class="upload-list" id="upload-list"></ul>
+    <label class="form-field spaced">粘贴审稿通知（可选）<textarea name="notification_text" rows="4" placeholder="粘贴期刊邮件或系统通知。可保留邮件主题、稿件编号及截止日期。" aria-describedby="notification-hint"></textarea><span class="control-hint" id="notification-hint">可随 PDF 一并导入，也可只导入通知，稍后补充稿件。</span></label>
+    ${append ? "" : `<details class="spaced small"><summary>手动填写稿件信息（可选）</summary><div class="form-grid spaced">${formRow("稿件标题", "title", "", 'maxlength="500"', true)}${formRow("期刊", "journal", "", 'maxlength="250"')}<label class="form-field">截止日期<input type="date" name="due_date"></label></div></details>`}
+    <p id="notification-analysis-hint" class="hint spaced" role="status" hidden></p>
+    <div class="form-actions"><button type="submit" id="import-local" class="button primary">${importLabel}</button><button type="submit" id="import-ai" class="button primary" aria-describedby="notification-analysis-hint" hidden>${icon("spark", 16)}AI 识别并导入</button>${button("取消", "dialog-close")}</div>
+    <p id="import-progress" class="notice spaced" role="status" hidden></p><p class="notice error spaced" data-form-error hidden></p></form>`);
+  const form = document.querySelector("#import-form");
+  const input = document.querySelector("#upload-input");
+  const drop = document.querySelector("#dropzone");
+  const inbox = form.querySelector("#inbox-picker-list");
+  const inboxStatus = form.querySelector("#inbox-picker-status");
+  const selectedStatus = form.querySelector("#inbox-selected");
+  const refresh = form.querySelector("#inbox-refresh");
+  const search = form.querySelector("#inbox-search");
+  const setup = form.querySelector("#inbox-setup-link");
+  const localImport = form.querySelector("#import-local");
+  const aiImport = form.querySelector("#import-ai");
+  const analysisHint = form.querySelector("#notification-analysis-hint");
+  const importProgress = form.querySelector("#import-progress");
+  const closeButtons = [...dialog.querySelectorAll('[data-action="dialog-close"]')];
+  const inboxTokens = new Set();
+  let notificationModel;
+  let inboxRequest = 0;
+  let searchTimer;
+  let selected = [];
+
+  function updateNotificationActions() {
+    const hasNotice = Boolean(form.elements.notification_text.value.trim());
+    const canAnalyze = Boolean(hasNotice && notificationModel?.supports_notification_analysis && notificationModel.model && notificationModel.base_url);
+    aiImport.hidden = !canAnalyze;
+    localImport.classList.toggle("primary", !canAnalyze);
+    localImport.textContent = canAnalyze ? "本地解析并导入" : importLabel;
+    analysisHint.hidden = !hasNotice || notificationModel === undefined;
+    if (!hasNotice) return;
+    if (!canAnalyze) {
+      analysisHint.textContent = notificationModel && !notificationModel.supports_notification_analysis
+        ? "重启审稿台后可用 AI 识别。"
+        : "可直接本地识别。保存模型设置后可使用 AI 提取通知信息和日期要求。";
+      return;
+    }
+    const provider = providers[notificationModel.provider]?.[0] || "所选模型";
+    analysisHint.textContent = notificationModel.is_remote
+      ? `AI 识别只发送粘贴的通知文本给 ${provider}。`
+      : `AI 使用本机模型 ${notificationModel.model} 识别通知文本。`;
+  }
+
+  form.elements.notification_text.addEventListener("input", updateNotificationActions);
+  api("/api/settings").then(result => {
+    notificationModel = result;
+    updateNotificationActions();
+  }).catch(() => {
+    notificationModel = null;
+    updateNotificationActions();
+  });
+  const dialogLifetime = new AbortController();
+  dialog.addEventListener("close", () => dialogLifetime.abort(), {once: true});
+  dialog.addEventListener("cancel", event => {
+    if (form.isConnected && form.getAttribute("aria-busy") === "true") event.preventDefault();
+  }, {signal: dialogLifetime.signal});
+
+  async function loadInbox() {
+    const sequence = ++inboxRequest;
+    const query = search.value.trim();
+    refresh.disabled = true;
+    inboxStatus.textContent = "正在读取收件夹…";
+    try {
+      const data = await api(`/api/inbox/files${query ? `?q=${encodeURIComponent(query)}` : ""}`);
+      if (sequence !== inboxRequest || !form.isConnected || !dialog.open) return;
+      const files = data.files || [];
+      form.querySelector("#inbox-picker-path").textContent = data.path || "";
+      form.querySelector("#inbox-search-field").hidden = !query && !files.length;
+      inbox.hidden = files.length === 0;
+      inboxStatus.textContent = files.length
+        ? (data.truncated ? `显示最新的 ${files.length} 个 PDF，可按文件名搜索。` : `${files.length} 个 PDF，可勾选同一稿件的相关文件。`)
+        : query ? "没有符合搜索条件的 PDF。" : "收件夹里暂无 PDF。可将下载的 PDF 放入后刷新。";
+      if (!query && !data.truncated) {
+        const available = new Set(files.map(file => file.token));
+        for (const token of inboxTokens) if (!available.has(token)) inboxTokens.delete(token);
+        updateInboxSelection();
+      }
+      inbox.innerHTML = files.map(file => `<label class="inbox-file"><input type="checkbox" value="${html(file.token)}"${inboxTokens.has(file.token) ? " checked" : ""}><span><strong>${html(file.name)}</strong><small>${html([formattedBytes(file.size), formatDateTime(file.modified_at)].filter(Boolean).join(" · "))}</small></span></label>`).join("");
+    } catch (error) {
+      if (sequence !== inboxRequest) return;
+      inbox.hidden = true;
+      inbox.textContent = "";
+      inboxStatus.textContent = `读取收件夹失败。${error.message}`;
+      inboxTokens.clear();
+      updateInboxSelection();
+    } finally {
+      if (sequence === inboxRequest) refresh.disabled = false;
+    }
+  }
+
+  function updateInboxSelection() {
+    selectedStatus.hidden = inboxTokens.size === 0;
+    selectedStatus.querySelector("#inbox-selected-count").textContent = `已选 ${inboxTokens.size} 个收件夹 PDF`;
+  }
+
+  inbox.addEventListener("change", event => {
+    if (event.target.checked) inboxTokens.add(event.target.value);
+    else inboxTokens.delete(event.target.value);
+    updateInboxSelection();
+  });
+  form.querySelector("#inbox-clear").addEventListener("click", () => {
+    inboxTokens.clear();
+    for (const checkbox of inbox.querySelectorAll("input:checked")) checkbox.checked = false;
+    updateInboxSelection();
+  });
+  refresh.addEventListener("click", () => { clearTimeout(searchTimer); loadInbox(); });
+  search.addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadInbox, 230); });
+  search.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); clearTimeout(searchTimer); loadInbox(); } });
+  setup.addEventListener("click", event => {
+    if (form.getAttribute("aria-busy") === "true") { event.preventDefault(); return; }
+    dialog.close();
+    if (location.hash === setup.getAttribute("href")) {
+      event.preventDefault();
+      document.querySelector("#inbox-settings")?.focus();
+    }
+  });
+  loadInbox();
+  const draw = () => {
+    document.querySelector("#upload-list").innerHTML = selected.map((file, index) => `<li><span>${html(file.name)} <span class="muted">${html(formattedBytes(file.size))}</span></span><button type="button" data-remove="${index}" class="icon-button" aria-label="${html(`移除 ${file.name}`)}">${icon("close", 15)}</button></li>`).join("");
+  };
+  const add = extra => {
+    for (const file of extra) {
+      if (!selected.some(item => item.name === file.name && item.size === file.size && item.lastModified === file.lastModified)) selected.push(file);
+    }
+    draw();
+  };
+  input.addEventListener("change", () => { add(input.files); input.value = ""; });
+  drop.addEventListener("dragover", event => { event.preventDefault(); drop.classList.add("dragover"); });
+  drop.addEventListener("dragleave", () => drop.classList.remove("dragover"));
+  drop.addEventListener("drop", event => { event.preventDefault(); drop.classList.remove("dragover"); add(event.dataTransfer.files); });
+  form.addEventListener("click", event => {
+    const remove = event.target.closest("[data-remove]");
+    if (remove) { selected.splice(Number(remove.dataset.remove), 1); draw(); }
+  });
+  form.addEventListener("submit", event => handleForm(event, async () => {
+    const fields = new FormData(form);
+    const notification = String(fields.get("notification_text") || "");
+    const hasNotification = Boolean(notification.trim());
+    if (!selected.length && !hasNotification && !inboxTokens.size) throw new Error("请选择文件，或粘贴审稿通知。");
+    const body = new FormData();
+    for (const file of selected) body.append("files", file, file.name);
+    if (inboxTokens.size) body.append("inbox_selection", JSON.stringify([...inboxTokens]));
+    if (hasNotification) body.append("notification_text", notification);
+    const analyze = hasNotification && event.submitter === aiImport && !aiImport.hidden;
+    if (analyze) {
+      body.append("analyze_notification", "true");
+      if (notificationModel.is_remote) body.append("allow_notification_remote", "true");
+    }
+    if (!append) {
+      fields.delete("notification_text");
+      const metadata = Object.fromEntries([...fields].filter(([, value]) => String(value).trim()));
+      body.append("metadata", JSON.stringify(metadata));
+    }
+    const controls = [localImport, aiImport, ...closeButtons];
+    const setBusy = busy => {
+      for (const control of controls) control.disabled = busy;
+      form.setAttribute("aria-busy", String(busy));
+      importProgress.hidden = !busy;
+    };
+    importProgress.textContent = analyze ? "正在识别审稿通知并导入材料…" : "正在导入材料…";
+    setBusy(true);
+    let result;
+    try {
+      result = await api(append ? `${manuscriptAPI()}/files` : "/api/manuscripts", {method: "POST", body});
+    } finally {
+      setBusy(false);
+    }
+    dialog.close();
+    const warnings = result?.warnings || result?.import_warnings || [];
+    if (append) await refreshDetail();
+    else {
+      const id = result?.id ?? result?.manuscript?.id;
+      location.hash = id != null ? manuscriptURL(id, "materials") : "#library";
+    }
+    const status = result?.notification_analysis;
+    const analysisMessage = analyze ? status?.message || ({
+      completed: "AI 已识别审稿通知，可核对自动填写的信息。",
+      unavailable: "模型当前不可用，已按本地解析结果导入。",
+      failed: "AI 识别失败，已按本地解析结果导入。",
+      skipped: "本次已按本地解析结果导入。",
+    })[status?.status] : "";
+    const warningMessages = warnings.map(item => typeof item === "string" ? item : item.message || item.file || "请查看材料列表");
+    toastMessage([append ? "材料已添加。" : "稿件已导入。", analysisMessage, ...warningMessages].filter(Boolean).join(" "));
+  }));
+}
+
+async function handleForm(event, action) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = event.submitter || form.querySelector('button[type="submit"]');
+  const errorNode = form.querySelector("[data-form-error]");
+  if (submit?.disabled) return;
+  if (submit) submit.disabled = true;
+  if (errorNode) errorNode.hidden = true;
+  try { await action(); }
+  catch (error) {
+    if (errorNode) {
+      errorNode.textContent = error.message;
+      errorNode.hidden = false;
+    } else toastMessage(error.message, true);
+  } finally {
+    if (submit) submit.disabled = false;
+  }
+}
+
+function metadataModal() {
+  const item = state.manuscript;
+  modal("编辑稿件信息", `<form id="metadata-form"><div class="form-grid">${formRow("稿件标题", "title", item.title, 'required maxlength="500"', true)}${formRow("期刊", "journal", item.journal)}${formRow("稿件编号", "manuscript_number", item.manuscript_number)}${formRow("作者", "authors", authorText(item.authors))}${formRow("DOI", "doi", item.doi)}<label class="form-field">审稿截止日期<input type="date" name="due_date" value="${html(item.due_date?.slice(0, 10))}"></label><label class="form-field">邀请回复期限<input type="date" name="reply_due_date" value="${html(item.reply_due_date?.slice(0, 10))}"></label>${textRow("日期要求", "date_requirements", item.date_requirements)}<label class="form-field">进度<select name="status">${options(statusNames, item.status)}</select></label>${formRow("标签", "tags", item.tags, 'placeholder="例如 电池；固态"')}${textRow("摘要", "abstract", item.abstract)}${textRow("私人备注", "notes", item.notes)}</div>${submitRow("保存信息")}</form>`);
+  const form = document.querySelector("#metadata-form");
+  form.addEventListener("submit", event => handleForm(event, async () => {
+    const body = Object.fromEntries(new FormData(form));
+    await api(manuscriptAPI(), {method: "PATCH", body});
+    await refreshDetail();
+    dialog.close();
+    toastMessage("稿件信息已保存。");
+  }));
+}
+
+function issueModal(issue = null, rects = [], quote = "", context = null) {
+  const file = context?.file || currentPdf();
+  const page = Number(issue?.page || context?.page || state.page);
+  if (!file && !issue) return;
+  const annotations = issue ? issue.rects || [] : rects;
+  modal(issue ? "编辑批注" : "添加批注", `<form id="issue-form"><p class="hint">第 ${page} 页 · ${annotations.length ? "区域标记" : "页级批注"}</p><div class="form-grid spaced"><label class="form-field">类型<select name="severity">${options(severityNames, issue?.severity || "note")}</select></label>${formRow("分类", "category", issue?.category, 'maxlength="100" placeholder="例如 方法与可复现性"')}<label class="form-field wide">原文引用（可选）<textarea name="quote" maxlength="2000">${html(issue?.quote ?? quote.slice(0, 2000))}</textarea></label><label class="form-field wide">批注内容<textarea name="comment" maxlength="12000" required>${html(issue?.comment)}</textarea></label></div>${submitRow("保存批注")}</form>`);
+  const form = document.querySelector("#issue-form");
+  form.addEventListener("submit", event => handleForm(event, async () => {
+    const body = {...Object.fromEntries(new FormData(form)), file_id: issue?.file_id ?? file.id, page, rects: annotations};
+    if (!body.comment.trim()) throw new Error("请填写批注内容。");
+    const path = `${manuscriptAPI()}/annotations${issue ? `/${encodeURIComponent(issue.id)}` : ""}`;
+    const result = await api(path, {method: issue ? "PATCH" : "POST", body});
+    state.annotationId = result?.id || "";
+    state.marking = false;
+    await refreshDetail();
+    dialog.close();
+    toastMessage("批注已保存。");
+  }));
+}
+
+function confirmDeleteIssue(issue) {
+  modal("删除批注", `<form id="delete-issue-form"><p>${html(issue.comment || "所选批注")}</p><p class="hint">删除后会移除对应的页面标记。</p><div class="form-actions"><button type="submit" class="button danger">删除批注</button>${button("取消", "dialog-close")}</div><p class="notice error spaced" data-form-error hidden></p></form>`);
+  dialog.querySelector("form").addEventListener("submit", event => handleForm(event, async () => {
+    await api(`${manuscriptAPI()}/annotations/${encodeURIComponent(issue.id)}`, {method: "DELETE"});
+    if (String(state.annotationId) === String(issue.id)) state.annotationId = "";
+    await refreshDetail();
+    dialog.close();
+    toastMessage("批注已删除。");
+  }));
+}
+
+async function textModal(file, page = 1) {
+  const text = await api(`${fileAPI(file.id)}/pages/${page}/text`);
+  const issues = file.kind === "document" ? issuesForFile(file.id).filter(issue => Number(issue.page) === page) : [];
+  const content = (typeof text === "string" ? text : text?.text) || "";
+  const translate = file.kind === "pdf" && content ? '<button type="button" id="text-translate" class="button">翻译选中文字</button>' : "";
+  modal(`提取文本 · 第 ${page} 页`, `<div class="actions">${file.page_count > 1 ? `<label class="form-field">页码<input id="text-preview-page" type="number" min="1" max="${Number(file.page_count)}" value="${page}"></label>` : ""}${file.kind === "document" ? '<button type="button" id="text-note" class="button">添加页级批注</button>' : ""}${translate}</div><div class="text-preview spaced" id="page-text-content">${html(content || "这一页没有可提取的文本。")}</div>${issues.length ? `<div class="spaced">${issues.map(issue => renderIssue(issue, false)).join("")}</div>` : ""}`);
+  dialog.querySelector("#text-preview-page")?.addEventListener("change", event => {
+    const number = Math.max(1, Math.min(Number(file.page_count), Number(event.target.value) || 1));
+    textModal(file, number).catch(error => toastMessage(error.message, true));
+  });
+  dialog.querySelector("#text-note")?.addEventListener("click", () => issueModal(null, [], "", {file, page}));
+  const translateButton = dialog.querySelector("#text-translate");
+  translateButton?.addEventListener("pointerdown", event => event.preventDefault());
+  translateButton?.addEventListener("click", () => {
+    const preview = dialog.querySelector("#page-text-content");
+    const selection = document.getSelection();
+    const source = preview.contains(selection?.anchorNode) && preview.contains(selection?.focusNode) ? selection.toString() : "";
+    openSelectionTranslation(file, page, source).catch(error => toastMessage(error.message, true));
+  });
+}
+
+function numericPage(value) {
+  return Math.max(1, Math.min(Number(currentPdf()?.page_count || 1), Math.round(Number(value) || 1)));
+}
+
+function setPage(page) {
+  state.page = numericPage(page);
+  state.annotationId = "";
+  state.marking = false;
+  state.wordSelection = null;
+  renderPane();
+}
+
+function selectIssue(issue, fromOverlay) {
+  state.annotationId = issue.id;
+  if (Number(issue.page) && currentPdf()) state.page = numericPage(issue.page);
+  state.marking = false;
+  state.selectingWords = false;
+  state.wordSelection = null;
+  renderPane();
+  const targetAttribute = fromOverlay ? "data-issue-id" : "data-id";
+  const target = [...document.querySelectorAll(fromOverlay ? ".issue.active" : ".overlay.active")].find(element => element.getAttribute(targetAttribute) === String(issue.id));
+  if (target) target.scrollIntoView({block: "nearest", behavior: "instant"});
+}
+
+function workflowModal(mode, translationScope = "front_matter") {
+  const eligible = files().filter(file => ["pdf", "document"].includes(file.kind) && Number(file.page_count) > 0);
+  const config = state.settings || {};
+  if (!config.model || !config.base_url) {
+    modal("设置模型后继续", `<p class="hint">先填写模型名称和 API 地址，再发起翻译或审稿。</p><div class="actions spaced"><a class="button primary" href="#settings" id="open-settings">打开模型设置</a>${button("关闭", "dialog-close")}</div>`);
+    dialog.querySelector("#open-settings").addEventListener("click", () => dialog.close());
+    return;
+  }
+  if (!eligible.length) {
+    modal("没有可处理的材料", `<p class="hint">请添加带文字层的 PDF 或可提取正文的文档。</p><div class="actions spaced">${button("添加材料", "add-files", "plus", "primary")}${button("关闭", "dialog-close")}</div>`);
+    return;
+  }
+  const translate = mode === "translate" || mode === "full";
+  const review = mode === "review" || mode === "full";
+  const name = modeNames[mode];
+  const translationFields = translate ? `<label class="form-field">翻译范围<select name="translation_scope">${options(translationScopeNames, translationScope)}</select></label>${formRow("译文语言", "language", "简体中文", 'required maxlength="40"')}` : "";
+  modal(`运行${name}`, `<form id="workflow-form"><p class="hint">${html(config.model)} · ${config.is_remote ? "远程服务" : "本机端点"}</p><div class="form-grid spaced"><label class="form-field wide">处理文件<select name="file_id">${eligible.map(file => option(file.id, `${file.name} (${file.page_count} 页)`, state.fileId || eligible[0].id)).join("")}</select></label>${translationFields}${review ? `<label class="form-field">审稿模板<select id="job-template" name="template">${options(templateNames, "journal")}</select></label>${formRow("审稿意见语言", "review_language", "English", 'required maxlength="40"', !translate)}` : ""}<label class="check wide"><input type="checkbox" name="allow_ai" required>我已确认期刊允许对该稿件使用所选 AI 服务。</label>${config.is_remote ? '<label class="check wide"><input type="checkbox" name="allow_remote" required>我同意将本次处理所需的稿件文本和信息发送到已配置的远程端点。</label>' : ""}</div>${submitRow(`开始${name}`)}</form>`);
+  const form = dialog.querySelector("form");
+  form.querySelector("#job-template")?.addEventListener("change", event => {
+    form.elements.review_language.value = event.target.value === "zh" ? "简体中文" : "English";
+  });
+  form.addEventListener("submit", event => handleForm(event, async () => {
+    const fields = Object.fromEntries(new FormData(form));
+    const body = {...fields, mode, allow_ai: Boolean(fields.allow_ai), allow_remote: Boolean(fields.allow_remote)};
+    if (review && !translate) body.language = body.review_language;
+    const job = await api(`${manuscriptAPI()}/jobs`, {method: "POST", body});
+    state.manuscript.jobs = [job, ...(state.manuscript.jobs || [])];
+    renderJobs();
+    schedulePoll();
+    dialog.close();
+    toastMessage("任务已进入队列。可继续查看稿件。");
+  }));
+}
+
+function createReportModal() {
+  modal("从模板生成审稿意见", `<form id="create-report-form"><div class="form-grid"><label class="form-field">审稿模板<select name="template">${options(templateNames, "journal")}</select></label>${formRow("意见语言", "language", "English", 'required maxlength="40"')}<label class="check wide"><input type="checkbox" name="include_annotations" checked>带入当前稿件的已保存批注，请整理后再导出。</label></div>${submitRow("生成可编辑草稿")}</form>`);
+  const form = dialog.querySelector("form");
+  form.elements.template.addEventListener("change", event => { form.elements.language.value = event.target.value === "zh" ? "简体中文" : "English"; });
+  form.addEventListener("submit", event => handleForm(event, async () => {
+    const fields = Object.fromEntries(new FormData(form));
+    const body = {...fields, include_annotations: Boolean(fields.include_annotations)};
+    const artifact = await api(`${manuscriptAPI()}/report`, {method: "POST", body});
+    state.artifactId = artifact.id;
+    state.artifact = artifact;
+    dialog.close();
+    if (state.tab === "report") await refreshDetail();
+    else location.hash = manuscriptURL(state.manuscript.id, "report");
+    toastMessage("模板草稿已生成。");
+  }));
+}
+
+async function testProvider() {
+  const config = await api("/api/settings");
+  const run = async allow => {
+    const result = await api("/api/settings/test", {method: "POST", body: {allow_remote: allow}});
+    const notice = document.querySelector("#settings-result");
+    if (notice) { notice.hidden = false; notice.textContent = `连接成功，模型 ${result.model || config.model} 已响应。`; }
+    toastMessage("模型连接测试成功。");
+  };
+  if (!config.is_remote) return run(false);
+  modal("测试远程模型连接", `<form id="test-provider-form"><p class="hint">将发送一条测试提示词和服务认证信息。</p><label class="check spaced"><input type="checkbox" required>我同意向已配置的端点发出测试请求。</label>${submitRow("运行连接测试")}</form>`);
+  dialog.querySelector("form").addEventListener("submit", event => handleForm(event, async () => { await run(true); dialog.close(); }));
+}
+
+const actionHandlers = {
+  import: () => importModal(),
+  "dialog-close": () => dialog.close(),
+  "calendar-prev": () => { state.calendar = new Date(state.calendar.getFullYear(), state.calendar.getMonth() - 1, 1); state.selectedDate = ""; updateCalendar(); },
+  "calendar-next": () => { state.calendar = new Date(state.calendar.getFullYear(), state.calendar.getMonth() + 1, 1); state.selectedDate = ""; updateCalendar(); },
+  "calendar-day": control => { state.selectedDate = state.selectedDate === control.dataset.date ? "" : control.dataset.date; updateCalendar(); },
+  retry: route,
+  "edit-metadata": metadataModal,
+  "add-files": () => importModal(true),
+  "open-pdf": control => { state.fileId = control.dataset.id; state.page = 1; state.annotationId = ""; location.hash = manuscriptURL(state.manuscript.id); },
+  "open-text": control => textModal(files().find(file => String(file.id) === control.dataset.id), Number(control.dataset.page) || 1),
+  "page-prev": () => setPage(state.page - 1),
+  "page-next": () => setPage(state.page + 1),
+  "page-text": () => textModal(currentPdf(), state.page),
+  "zoom-out": () => { state.zoom = Math.max(40, state.zoom - 20); rerenderReader(); },
+  "zoom-in": () => { state.zoom = Math.min(220, state.zoom + 20); rerenderReader(); },
+  "mark-toggle": () => { state.marking = !state.marking; state.selectingWords = false; state.wordSelection = null; rerenderReader(); },
+  "word-mode": () => { state.selectingWords = !state.selectingWords; state.marking = false; state.wordSelection = null; rerenderReader(); },
+  "clear-selection": () => { state.wordSelection = null; updateWordSelection(document.querySelector("#reader-sheet")); },
+  "translate-selection": () => openSelectionTranslation(currentPdf(), state.page, state.wordSelection?.text),
+  "issue-add": () => issueModal(),
+  "start-full": async () => { state.settings = await api("/api/settings"); workflowModal("full"); },
+  "start-translate": async () => { state.settings = await api("/api/settings"); workflowModal("translate"); },
+  "start-translate-full": async () => { state.settings = await api("/api/settings"); workflowModal("translate", "full"); },
+  "start-review": async () => { state.settings = await api("/api/settings"); workflowModal("review"); },
+  "create-report": createReportModal,
+  "review-candidates-retry": async () => { if (state.artifact) { await loadReviewCandidates(state.artifact.id); renderPane(); } },
+  "review-reset-selection": () => resetReviewSelection(true),
+  "review-clear-selection": () => resetReviewSelection(false),
+  "review-bilingual": bilingualReview,
+  "test-provider": testProvider,
+  "reset-inbox": control => {
+    const form = control.form;
+    if (form.querySelector('button[type="submit"]').disabled) return;
+    form.elements.path.value = "";
+    form.requestSubmit();
+  },
+  "cancel-job": async control => { const job = await api(`/api/jobs/${encodeURIComponent(control.dataset.id)}/cancel`, {method: "POST"}); state.manuscript.jobs = state.manuscript.jobs.map(item => String(item.id) === String(job.id) ? job : item); renderJobs(); schedulePoll(); },
+};
+
+document.addEventListener("click", async event => {
+  const control = event.target.closest("[data-action]");
+  if (!control || control.disabled) return;
+  const action = control.dataset.action;
+  try {
+    if (["issue-select", "issue-edit", "issue-delete"].includes(action)) {
+      const issue = state.manuscript?.annotations?.find(item => String(item.id) === control.dataset.id);
+      if (!issue) return;
+      if (action === "issue-select") selectIssue(issue, control.classList.contains("overlay"));
+      else if (action === "issue-edit") issueModal(issue);
+      else confirmDeleteIssue(issue);
+    } else if (actionHandlers[action]) await actionHandlers[action](control);
+  } catch (error) { toastMessage(error.message, true); }
+});
+
+document.addEventListener("input", event => {
+  const field = event.target;
+  if (field.id === "library-search") { state.search = field.value; updateLibrary(); }
+  if (field.id === "report-markdown" && state.artifact) state.drafts.set(state.artifact.id, field.value);
+  if (field.form?.id === "review-compose" && ["summary_zh", "summary_en"].includes(field.name)) {
+    const session = activeReviewSession();
+    if (session?.data) { session[field.name] = field.value; session.dirty.add(field.name); }
+  }
+  if (field.id === "api-key-env") markCredentialChanged();
+});
+
+function markCredentialChanged() {
+  const status = document.querySelector("#credential-status");
+  status.textContent = "保存设置后检测密钥状态。";
+  status.classList.remove("credential-missing");
+}
+
+document.addEventListener("change", async event => {
+  const field = event.target;
+  try {
+    if (field.id === "library-filter") { state.filter = field.value; updateLibrary(); }
+    if (field.id === "library-sort") { state.sort = field.value; updateLibrary(); }
+    if (field.id === "reader-file") {
+      state.fileId = field.value;
+      setPage(1);
+      document.getElementById(field.id)?.focus({preventScroll: true});
+    }
+    if (field.id === "reader-issue-filter") updateIssueFilter(field.value);
+    if (field.id === "page-number") setPage(field.value);
+    if (field.id === "artifact-select") {
+      const routeBefore = routeTicket;
+      await loadArtifact(field.value);
+      if (routeBefore === routeTicket) {
+        renderPane();
+        document.getElementById(field.id)?.focus({preventScroll: true});
+      }
+    }
+    if (field.form?.id === "review-compose") updateReviewForm(field);
+    if (field.id === "translation-page") {
+      state.translationPage = Number(field.value);
+      renderPane();
+      document.getElementById(field.id)?.focus({preventScroll: true});
+    }
+    if (field.id === "provider-select") {
+      const [, baseURL, keyEnv, model] = providers[field.value];
+      field.form.elements.base_url.value = baseURL;
+      field.form.elements.api_key_env.value = keyEnv;
+      if (model || field.form.elements.model.value === providers.deepseek[3]) field.form.elements.model.value = model || "";
+      markCredentialChanged();
+    }
+  } catch (error) { toastMessage(error.message, true); }
+});
+
+function updateReviewForm(field) {
+  const session = activeReviewSession();
+  if (!session?.data) return;
+  const key = field.name;
+  if (key === "review_issue") {
+    if (field.checked) session.selected.add(field.value);
+    else session.selected.delete(field.value);
+    session.dirty.add("selected");
+    updateReviewSelection(session);
+  } else if (key === "display_language" || key === "recommendation" || key === "include_requests") {
+    session[key] = key === "include_requests" ? field.checked : field.value;
+    session.dirty.add(key);
+    if (key === "display_language") {
+      renderPane();
+      document.querySelector("#review-language")?.focus({preventScroll: true});
+    } else if (key === "include_requests") {
+      for (const request of document.querySelectorAll(".review-request")) request.hidden = !field.checked;
+    }
+  }
+}
+
+document.addEventListener("submit", event => {
+  const form = event.target;
+  if (form.id === "review-compose") handleForm(event, composeReview);
+  if (form.id === "inbox-settings-form") handleForm(event, async () => {
+    const path = form.elements.path.value.trim();
+    state.inboxSettings = await api("/api/inbox/settings", {method: "PUT", body: {path}});
+    form.elements.path.value = state.inboxSettings.path;
+    form.querySelector("[data-inbox-read-error]")?.remove();
+    toastMessage(path ? "PDF 收件夹已保存。" : "已恢复默认 PDF 收件夹。");
+  });
+  if (form.id === "report-form") handleForm(event, async () => {
+    const markdown = String(new FormData(form).get("markdown"));
+    if (!markdown.trim()) throw new Error("请填写审稿意见。");
+    state.artifact = await api(artifactAPI(state.artifactId), {method: "PATCH", body: {markdown}});
+    state.drafts.delete(state.artifact.id);
+    toastMessage("审稿意见已保存。");
+  });
+  if (form.id === "settings-form") handleForm(event, async () => {
+    const fields = Object.fromEntries(new FormData(form));
+    const body = {provider: fields.provider, base_url: fields.base_url.trim(), model: fields.model.trim(), api_key_env: fields.api_key_env.trim(), timeout: Number(fields.timeout), clear_api_key: Boolean(fields.clear_key)};
+    if (fields.api_key.trim() && !body.clear_api_key) body.api_key = fields.api_key.trim();
+    state.settings = await api("/api/settings", {method: "PUT", body});
+    renderMain();
+    toastMessage("模型设置已保存。");
+  });
+});
+
+document.addEventListener("toggle", event => {
+  if (event.target.id !== "report-editor-toggle" || !event.target.isConnected || !state.artifact) return;
+  if (event.target.open) openReportEditors.add(state.artifact.id);
+  else openReportEditors.delete(state.artifact.id);
+}, true);
+
+document.addEventListener("keydown", event => {
+  if (dialog.open || state.route !== "manuscript" || state.tab !== "pdf") return;
+  if (event.target.id === "page-number" && event.key === "Enter") { event.preventDefault(); setPage(event.target.value); return; }
+  if (event.target.closest("input, textarea, select") || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    event.preventDefault();
+    setPage(state.page + (event.key === "ArrowLeft" ? -1 : 1));
+  }
+  if (event.key === "Escape" && (state.marking || state.selectingWords)) {
+    state.marking = false;
+    state.selectingWords = false;
+    state.wordSelection = null;
+    rerenderReader();
+  }
+});
+
+function relativePoint(event, sheet) {
+  const bounds = sheet.getBoundingClientRect();
+  return [Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width)), Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height))];
+}
+
+function selectionRect([x0, y0], [x1, y1]) {
+  return [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
+}
+
+async function prepareWordSelection(sheet, file, page) {
+  const message = document.querySelector("#selection-message");
+  try {
+    const {words} = await api(`${fileAPI(file.id)}/pages/${page}/words`);
+    if (!sheet.isConnected) return;
+    const positioned = (words || []).map(word => ({...word, rect: rectCoords(word.rect)})).filter(word => word.text && word.rect);
+    pdfWordLayers.set(sheet, positioned);
+    updateWordSelection(sheet);
+  } catch (error) {
+    if (sheet.isConnected && message) message.textContent = `无法读取本页文字层。${error.message}`;
+  }
+}
+
+function updateWordSelection(sheet) {
+  if (!sheet) return;
+  const words = pdfWordLayers.get(sheet);
+  if (!words) return;
+  const marks = sheet.querySelector("#reader-word-highlights");
+  const message = document.querySelector("#selection-message");
+  const submit = document.querySelector("#selection-run");
+  if (!message || !submit || !marks) return;
+  const selected = state.wordSelection;
+  submit.disabled = !selected?.text || selected.text.length > selectionLimit;
+  if (!selected) {
+    marks.replaceChildren();
+    message.textContent = words.length ? "在页面文字上拖动选择短语，或单击选择一个词。" : "本页没有可用的文字层，可先对扫描版 PDF 做 OCR。";
+    return;
+  }
+  const lineRects = new Map();
+  for (const word of words.slice(selected.first, selected.last + 1)) {
+    const key = `${word.block}-${word.line}`;
+    const [x0, y0, x1, y1] = word.rect;
+    const current = lineRects.get(key);
+    lineRects.set(key, current ? [Math.min(x0, current[0]), Math.min(y0, current[1]), Math.max(x1, current[2]), Math.max(y1, current[3])] : word.rect);
+  }
+  marks.innerHTML = [...lineRects.values()].map(rect => `<span class="reader-word-range" style="${rectStyle(rect)}"></span>`).join("");
+  message.textContent = selected.text.length > selectionLimit ? `一次最多翻译 ${selectionLimit} 个字符，请缩小选区。` : `已选 ${selected.text.length} 个字符`;
+}
+
+function nearestWordIndex(words, event, sheet, maximumDistance) {
+  const [x, y] = relativePoint(event, sheet);
+  const {width, height} = sheet.getBoundingClientRect();
+  let nearest = -1;
+  let distance = maximumDistance * maximumDistance;
+  for (let index = 0; index < words.length; index += 1) {
+    const [x0, y0, x1, y1] = words[index].rect;
+    const dx = Math.max(x0 - x, x - x1, 0) * width;
+    const dy = Math.max(y0 - y, y - y1, 0) * height;
+    const candidate = dx * dx + dy * dy;
+    if (candidate < distance) {
+      nearest = index;
+      distance = candidate;
+      if (!candidate) break;
+    }
+  }
+  return nearest;
+}
+
+async function openSelectionTranslation(file, page, text) {
+  const source = text?.trim();
+  if (!file || !source) throw new Error("请先在本页选择要翻译的文字。");
+  if (source.length > selectionLimit) throw new Error(`一次最多翻译 ${selectionLimit} 个字符。`);
+  const ticket = routeTicket;
+  const config = await api("/api/settings");
+  if (ticket !== routeTicket) return;
+  if (!config?.model || !config.base_url) {
+    modal("先配置模型", `<p class="hint">保存模型设置后可翻译所选文字。</p><div class="actions spaced"><a class="button primary" id="selection-settings" href="#settings">打开模型设置</a>${button("关闭", "dialog-close")}</div>`);
+    dialog.querySelector("#selection-settings").addEventListener("click", () => dialog.close());
+    return;
+  }
+  const provider = providers[config.provider]?.[0] || "所选远程模型";
+  const remote = config.is_remote === true;
+  modal("划词翻译", `<form id="selection-form"><p class="hint">第 ${page} 页 · ${html(config.model)}</p><div class="text-preview selection-source spaced" aria-label="所选原文">${html(source)}</div><label class="check spaced"><input type="checkbox" name="allow_ai" required>我已确认期刊允许对该稿件使用所选 AI 服务。</label>${remote ? `<label class="check spaced"><input type="checkbox" name="allow_remote" required>我同意将上面的选中文字发送至 ${html(provider)}。</label>` : ""}<p class="hint spaced" id="selection-progress" role="status" hidden>正在翻译所选文字…</p><section class="selection-result spaced" id="selection-result" aria-live="polite" hidden><h3>简体中文译文</h3><p class="translation-copy"></p></section>${submitRow("翻译为简体中文")}</form>`);
+  const form = dialog.querySelector("#selection-form");
+  form.addEventListener("submit", event => handleForm(event, async () => {
+    const fields = form.elements;
+    const progress = form.querySelector("#selection-progress");
+    progress.hidden = false;
+    try {
+      const result = await api(`${fileAPI(file.id)}/translate-selection`, {method: "POST", body: {page, text: source, language: "简体中文", allow_ai: fields.allow_ai.checked, allow_remote: remote && fields.allow_remote.checked}});
+      const output = form.querySelector("#selection-result");
+      output.querySelector("p").textContent = result?.translation || "模型未返回译文。";
+      output.hidden = false;
+      if (form.isConnected && dialog.open) output.scrollIntoView({block: "nearest"});
+    } finally { progress.hidden = true; }
+  }));
+}
+
+document.addEventListener("pointerdown", event => {
+  const sheet = event.target.closest("#reader-sheet.selecting-words");
+  if (!sheet || event.button !== 0 || !sheet.querySelector("img")?.naturalWidth) return;
+  const words = pdfWordLayers.get(sheet);
+  if (!words?.length) return;
+  const anchor = nearestWordIndex(words, event, sheet, 14);
+  if (anchor < 0) return;
+  event.preventDefault();
+  const selectTo = focus => {
+    const first = Math.min(anchor, focus);
+    const last = Math.max(anchor, focus);
+    if (state.wordSelection?.first === first && state.wordSelection?.last === last) return;
+    state.wordSelection = {first, last, text: words.slice(first, last + 1).map(word => word.text).join(" ")};
+    updateWordSelection(sheet);
+  };
+  selectTo(anchor);
+  const pointer = event.pointerId;
+  sheet.setPointerCapture(pointer);
+  const move = current => {
+    if (current.pointerId !== pointer) return;
+    const focus = nearestWordIndex(words, current, sheet, 60);
+    if (focus >= 0) selectTo(focus);
+  };
+  const finish = current => {
+    if (current.pointerId !== pointer) return;
+    if (current.type === "pointerup") move(current);
+    sheet.removeEventListener("pointermove", move);
+    sheet.removeEventListener("pointerup", finish);
+    sheet.removeEventListener("pointercancel", finish);
+    sheet.removeEventListener("lostpointercapture", finish);
+  };
+  sheet.addEventListener("pointermove", move);
+  sheet.addEventListener("pointerup", finish);
+  sheet.addEventListener("pointercancel", finish);
+  sheet.addEventListener("lostpointercapture", finish);
+});
+
+async function quoteInRect(file, page, rect) {
+  try {
+    const {words} = await api(`${fileAPI(file.id)}/pages/${page}/words`);
+    return (words || []).filter(word => {
+      const box = rectCoords(word.rect);
+      return box && (box[0] + box[2]) / 2 >= rect[0] && (box[0] + box[2]) / 2 <= rect[2] && (box[1] + box[3]) / 2 >= rect[1] && (box[1] + box[3]) / 2 <= rect[3];
+    }).map(word => word.text).join(" ");
+  } catch { return ""; }
+}
+
+document.addEventListener("pointerdown", event => {
+  const sheet = event.target.closest("#reader-sheet.marking");
+  if (!sheet || event.button !== 0 || !sheet.querySelector("img")?.naturalWidth) return;
+  event.preventDefault();
+  const begin = relativePoint(event, sheet);
+  const box = document.createElement("span");
+  box.className = "overlay mark-box";
+  sheet.append(box);
+  const pointer = event.pointerId;
+  sheet.setPointerCapture(pointer);
+  const move = current => {
+    if (current.pointerId !== pointer) return;
+    box.style.cssText = rectStyle(selectionRect(begin, relativePoint(current, sheet)));
+  };
+  const end = async current => {
+    if (current.pointerId !== pointer) return;
+    sheet.removeEventListener("pointermove", move);
+    sheet.removeEventListener("pointerup", end);
+    sheet.removeEventListener("pointercancel", end);
+    box.remove();
+    if (current.type === "pointercancel") return;
+    const rect = selectionRect(begin, relativePoint(current, sheet));
+    if (rect[2] - rect[0] < .005 || rect[3] - rect[1] < .005) return;
+    const file = currentPdf();
+    const page = state.page;
+    const ticket = routeTicket;
+    const quote = await quoteInRect(file, page, rect);
+    if (ticket === routeTicket && state.page === page) issueModal(null, [rect], quote, {file, page});
+  };
+  sheet.addEventListener("pointermove", move);
+  sheet.addEventListener("pointerup", end);
+  sheet.addEventListener("pointercancel", end);
+});
+
+document.querySelector("#import-top").addEventListener("click", () => importModal());
+document.querySelector(".skip-link").addEventListener("click", event => {
+  event.preventDefault();
+  main.focus();
+});
+document.querySelector(".skip-link").addEventListener("click", event => {
+  event.preventDefault();
+  main.focus();
+});
+window.addEventListener("hashchange", route);
+route();

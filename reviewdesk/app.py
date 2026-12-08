@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StrictBool
 
-from . import exports, reports, translation, workflow
+from . import __version__, exports, reports, translation, workflow
 from .inbox import InboxChanged, PdfInbox
 from .state import WorkflowState
 from .storage import Storage
@@ -334,7 +334,7 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
             desk.executor.shutdown(wait=False, cancel_futures=True)
             desk.pdf_executor.shutdown(wait=True, cancel_futures=False)
 
-    app = FastAPI(title="ReviewDesk 审稿台", version="1.0", lifespan=lifespan,
+    app = FastAPI(title="ReviewDesk 审稿台", version=__version__, lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
     app.state.desk = desk
 
@@ -384,7 +384,7 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok"}
+        return {"status": "ok", "version": __version__}
 
     @app.get("/api/manuscripts")
     def manuscripts(q: str = Query(default="", max_length=500), status: str = Query(default="", max_length=30)):

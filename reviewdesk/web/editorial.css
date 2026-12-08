@@ -24,9 +24,7 @@ body { background: var(--paper); color: var(--ink); }
   margin-inline: auto;
 }
 .masthead-brand { display: inline-flex; gap: 10px; align-items: center; justify-self: start; color: var(--ink); text-decoration: none; }
-.masthead-mark { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border: 1px solid var(--prussian); color: var(--prussian); }
-.masthead-mark i { display: block; position: relative; width: 13px; height: 16px; border: 1px solid currentColor; box-shadow: -3px 3px 0 -1px var(--paper-white), -4px 4px 0 -1px currentColor; transform: translate(1px, -1px); }
-.masthead-mark i::after { content: ""; position: absolute; top: 4px; left: 3px; height: 4px; width: 6px; border-block: 1px solid currentColor; }
+.masthead-mark { display: block; width: 34px; height: 34px; flex: none; }
 .masthead-name { display: flex; align-items: baseline; gap: 9px; white-space: nowrap; }
 .masthead-name strong { font-family: var(--editorial-serif); font-size: 1.23rem; font-weight: 730; }
 .masthead-name > span { font: 600 1rem Georgia, serif; color: var(--prussian); }

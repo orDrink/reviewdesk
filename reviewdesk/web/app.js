@@ -344,7 +344,7 @@ function mailSettingsCard() {
         <legend>主稿 PDF</legend>
         <div class="settings-stack">
           <label class="check"><input type="checkbox" name="auto_download_pdf"${config.auto_download_pdf === false ? "" : " checked"}>尝试从通知中的查看投稿链接获取主稿 PDF</label>
-          <p class="hint">支持 Editorial Manager，也能解析浙江大学网关包裹的期刊链接。需要登录、下载超时或未取得 PDF 时，稿件会留在待补 PDF 列表。</p>
+          <p class="hint">支持 Editorial Manager，并兼容部分邮箱安全网关改写的链接。需要登录、下载超时或未取得 PDF 时，稿件会留在待补 PDF 列表。</p>
           <label class="form-field">额外信任的 HTTPS 域名<textarea name="download_hosts" placeholder="journals.example.org" spellcheck="false">${html((config.download_hosts || []).join("\n"))}</textarea><span class="control-hint">每行一个域名，只添加你认得的期刊平台。</span></label>
         </div>
       </fieldset>

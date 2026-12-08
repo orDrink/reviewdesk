@@ -8,18 +8,19 @@ import quopri
 import re
 import ssl
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from email import policy
 from email.errors import MessageError
 from email.parser import BytesHeaderParser
-from itertools import chain
+from itertools import chain, islice
 from time import monotonic
 from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup, NavigableString, Tag
 
-from .mail_download import is_manuscript_download_label, resolve_manuscript_url
+from .mail_download import (EDITORIAL_MANAGER, _unsafe_action, is_manuscript_download_label, resolve_manuscript_url,
+                            resolve_review_link)
 from .storage_imports import (DATE_TOKENS, REPLY_DUE, REVIEW_DUE, _date_after_marker, _html_content,
                               decode_text, extract_metadata, measured_date, neat_text)
 from .workflow import _sanitize_notice
@@ -77,6 +78,15 @@ GENERIC_LINK = re.compile(
     re.I,
 )
 DOWNLOAD_LABEL = re.compile(r"\bdownload\b|下载", re.I)
+PORTAL_LABEL = re.compile(
+    r"\b(?:Editorial Manager|ScholarOne(?: Manuscripts)?|Manuscript Central)\b|"
+    r"\b(?:(?:peer[- ]?)?review(?:er|ing)?|editorial|submission|manuscript)\s+"
+    r"(?:system|portal|platform|dash(?:board)?|cent(?:er|re)|website|log[ -]?in)\b|"
+    r"(?:审稿|评审|评阅|投稿|编辑)(?:员|人|管理)?(?:系统|平台|网站|中心|入口|后台)",
+    re.I,
+)
+MAX_LINK_CANDIDATES = 50
+REVIEW_PORTAL_DOMAINS = (EDITORIAL_MANAGER, "manuscriptcentral.com")
 QUOTED_HTML = "blockquote, .gmail_quote, .yahoo_quoted, .protonmail_quote"
 REPLY_DIVIDERS = "#divRplyFwdMsg, #appendonsend, .moz-cite-prefix"
 
@@ -92,6 +102,7 @@ class MailItem:
     message_id: str = ""
     fields: dict | None = None
     pdf_url: str = ""
+    review_links: list[dict[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -349,6 +360,29 @@ def _decode_body(raw, encoding, charset):
     return text
 
 
+def _is_portal_label(label):
+    return bool(len(label) <= 240 and PORTAL_LABEL.search(label) and not _unsafe_action(label, allow_sign_in=True))
+
+
+def _is_review_link_label(label):
+    return is_manuscript_download_label(label) or _is_portal_label(label)
+
+
+def _known_portal_host(host):
+    return bool(host and any(host == domain or host.endswith("." + domain) for domain in REVIEW_PORTAL_DOMAINS))
+
+
+def _is_bare_portal(href):
+    try:
+        parts = urlsplit(href)
+    except ValueError:
+        return False
+    slug = parts.path.strip("/").casefold()
+    return bool(parts.scheme == "https" and _known_portal_host(parts.hostname) and not parts.query
+                and re.fullmatch(r"[a-z0-9_-]{0,40}", slug)
+                and slug not in {"about", "contact", "help", "policy", "privacy", "support"})
+
+
 def _html_links(soup):
     for anchor in soup.descendants:
         if isinstance(anchor, NavigableString) and QUOTE_START.fullmatch(str(anchor).strip()):
@@ -357,14 +391,17 @@ def _html_links(soup):
             continue
         label = neat_text(anchor.get_text(" ", strip=True) or anchor.get("aria-label") or anchor.get("title"))
         href = str(anchor["href"])
-        if is_manuscript_download_label(label):
+        if _is_review_link_label(label):
             yield label, href
         elif not label or GENERIC_LINK.fullmatch(label) or label.startswith("https://"):
             container = anchor.find_parent(["p", "li", "td", "div"])
             if container and len(container.find_all("a", limit=2)) == 1:
                 context = neat_text(container.get_text(" ", strip=True))
-                if len(context) <= 200 and is_manuscript_download_label(context):
+                if len(context) <= 200 and _is_review_link_label(context):
                     yield context, href
+                    continue
+            if _is_bare_portal(href):
+                yield "", href
 
 
 def _plain_links(text):
@@ -375,10 +412,12 @@ def _plain_links(text):
             label, href = match.groups()
             context = line[start:match.start()].strip() or (previous if start == 0 else "")
             start = match.end()
-            if is_manuscript_download_label(label):
+            if _is_review_link_label(label):
                 yield label, href
-            elif GENERIC_LINK.fullmatch(label) and is_manuscript_download_label(context):
+            elif GENERIC_LINK.fullmatch(label) and _is_review_link_label(context):
                 yield context, href
+            elif GENERIC_LINK.fullmatch(label) and _is_bare_portal(href):
+                yield "", href
         line = MARKDOWN_LINK.sub("", line).strip()
         start = 0
         for match in HTTPS_LINK.finditer(line):
@@ -387,18 +426,18 @@ def _plain_links(text):
             href = match.group().rstrip(".,;]}")
             if href.endswith(")") and href.count(")") > href.count("("):
                 href = href[:-1]
-            if len(label) <= 200 and is_manuscript_download_label(label):
+            if len(label) <= 200 and _is_review_link_label(label):
                 yield label, href
+            elif not label and _is_bare_portal(href):
+                yield "", href
         if line:
             previous = "" if HTTPS_LINK.search(line) else line
 
 
 def _best_link(links, hosts):
     picked, highest = "", 0
-    for index, (label, href) in enumerate(links):
-        if index >= 50:
-            break
-        if not 0 < len(href) <= HEADER_BYTES:
+    for label, href in islice(links, MAX_LINK_CANDIDATES):
+        if not is_manuscript_download_label(label):
             continue
         url = resolve_manuscript_url(href, hosts)
         if not url:
@@ -411,7 +450,7 @@ def _best_link(links, hosts):
     return picked, highest
 
 
-def _body_and_link(body, subtype, settings):
+def _body_and_candidates(body, subtype):
     links = ()
     if subtype == b"HTML":
         soup = BeautifulSoup(body, "html.parser")
@@ -423,10 +462,43 @@ def _body_and_link(body, subtype, settings):
             element.decompose()
         links = _html_links(soup)
         body = _html_content(str(soup))[0]
-    if not settings["auto_download_pdf"]:
-        return body, "", 0
-    url, score = _best_link(chain(links, _plain_links(body)), settings["download_hosts"])
+    return body, chain(links, _plain_links(body))
+
+
+def _body_and_link(body, subtype, settings):
+    body, links = _body_and_candidates(body, subtype)
+    url, score = _best_link(links, settings["download_hosts"]) if settings["auto_download_pdf"] else ("", 0)
     return body, url, score
+
+
+def validate_review_link(url, *, kind="submission"):
+    """Revalidate a previously recognized browser link without accessing it."""
+    if kind not in {"pdf", "submission", "portal"}:
+        return None
+    return resolve_review_link(url, portal=(kind == "portal"))
+
+
+def _review_links(candidates, trusted_hosts):
+    found = {}
+    for label, href in candidates:
+        manuscript = is_manuscript_download_label(label)
+        kind = "submission" if manuscript else "portal"
+        url = validate_review_link(href, kind=kind)
+        if not url:
+            continue
+        if manuscript and (urlsplit(url).path.lower().endswith(".pdf") or DOWNLOAD_LABEL.search(label)):
+            kind = "pdf"
+        host = urlsplit(url).hostname
+        rank = _known_portal_host(host) or host in trusted_hosts
+        if kind not in found or rank > found[kind][0]:
+            found[kind] = (rank, url)
+    return [{"kind": kind, "url": found[kind][1]} for kind in ("pdf", "submission", "portal") if kind in found]
+
+
+def extract_review_links(text, *, subtype=b"PLAIN", trusted_hosts=()):
+    """Extract the best download, submission and portal links from a notice."""
+    _, candidates = _body_and_candidates(text[:BODY_BYTES], subtype)
+    return _review_links(islice(candidates, MAX_LINK_CANDIDATES), trusted_hosts)
 
 
 class MailSource:
@@ -516,25 +588,29 @@ class MailSource:
         structure = _bodystructure(self._uid("FETCH", str(uid), "(BODYSTRUCTURE)"))
         parts = sorted(_text_parts(structure), key=lambda part: part[1] != b"PLAIN")
         matched, download, best_score = None, "", 0
+        candidates = []
         for section, subtype, encoding, charset in parts[:2]:
             raw = self._section(uid, section, BODY_BYTES)
             if not raw:
                 continue
             try:
-                text, url, score = _body_and_link(_decode_body(raw, encoding, charset), subtype, self.settings)
-                if score > best_score:
-                    download, best_score = url, score
+                text, links = _body_and_candidates(_decode_body(raw, encoding, charset), subtype)
+                part_links = list(islice(links, MAX_LINK_CANDIDATES))
+                candidates.extend(part_links)
+                if self.settings["auto_download_pdf"] and best_score < 3:
+                    url, score = _best_link(part_links, self.settings["download_hosts"])
+                    if score > best_score:
+                        download, best_score = url, score
                 if (message := _notice(uid, headers, text)) is not None:
                     if matched is None:
                         matched = message
                     else:
                         matched.fields = {**message.fields, **matched.fields}
-                if matched and (not self.settings["auto_download_pdf"] or best_score == 3):
-                    break
             except (IndexError, ValueError, MessageError, RecursionError):
                 continue
         if matched is not None:
             matched.pdf_url = download
+            matched.review_links = _review_links(candidates, self.settings["download_hosts"])
             return matched
         return MailItem(uid)
 

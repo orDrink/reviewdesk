@@ -15,6 +15,7 @@ const icons = {
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   download: '<path d="M12 3v13m-5-5 5 5 5-5M4 17v4h16v-4"/>',
+  external: '<path d="M13 5h6v6m0-6-9 9M10 5H5v14h14v-5"/>',
   edit: '<path d="m13 6 5 5M4 20l5-1L20 8a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L5 15z"/>',
   spark: '<path d="m12 2 2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4L12 2Z"/>',
   message: '<path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8z"/>',
@@ -34,6 +35,7 @@ const statusNames = {inbox: "待审稿", reviewing: "审稿中", submitted: "已
 const severityNames = {major: "主要问题", minor: "次要问题", info: "建议", note: "笔记", critical: "严重问题"};
 const modeNames = {full: "翻译与审稿", review: "审稿", translate: "翻译"};
 const kindNames = {pdf: "PDF", docx: "Word", eml: "邮件", html: "网页", text: "文本", supplement: "补充材料", attachment: "附件", zip: "压缩包"};
+const reviewLinkNames = {pdf: "下载主稿 PDF", submission: "打开取稿链接", portal: "打开评审系统"};
 const templateNames = {journal: "期刊审稿 · 英文", short: "简版审稿", zh: "期刊审稿 · 中文"};
 const providers = {
   ollama: ["Ollama · 本机", "http://127.0.0.1:11434/v1", ""],
@@ -538,12 +540,26 @@ function readerIssuesMarkup(file) {
   return state.issueFilter === "all" ? empty("当前 PDF 暂无批注", "可添加页级批注，或在原页框选后标注。", "message", "", true) : empty("没有此等级的批注", "可选择其他等级或查看全部批注。", "message", "", true);
 }
 
+function reviewLinksMarkup(item) {
+  if (!item.review_links?.length) return "";
+  const links = item.review_links.map(link => {
+    const label = reviewLinkNames[link.kind] || "打开期刊网站";
+    const href = `/api/manuscripts/${encodeURIComponent(item.id)}/review-links/${encodeURIComponent(link.id)}/open`;
+    return `<li><a class="button" href="${html(href)}" target="_blank" rel="noopener noreferrer" aria-label="${html(`${label}，${link.host}，在新标签页打开`)}">${icon("external", 16)}<span class="review-link-copy">${html(label)}<small>${html(link.host)}</small></span></a></li>`;
+  }).join("");
+  return `<ul class="review-links-list" aria-label="取稿与评审入口">${links}</ul>`;
+}
+
 function readerPane() {
   const file = currentPdf();
   if (!file) {
-    return state.manuscript.awaiting_pdf
-      ? `<section class="panel">${empty("等待主稿 PDF", "审稿通知的信息已录入。下载主稿后，可从 PDF 收件夹选择或直接上传。", "file")}</section>`
-      : `<section class="panel">${empty("没有可阅读的 PDF", "可导入主稿 PDF，或在材料页查看已保存的其他附件。", "file", button("添加材料", "add-files", "plus"))}</section>`;
+    const item = state.manuscript;
+    const links = reviewLinksMarkup(item);
+    if (item.awaiting_pdf || links) {
+      const description = links ? "在期刊网站下载主稿后，补传到这条稿件记录。" : "下载主稿后，可从 PDF 收件夹选择或直接上传。";
+      return `<section class="panel">${empty("等待主稿 PDF", description, "file", `<div class="review-download-actions">${links}${button("补传 PDF", "add-files", "upload", "primary")}</div>`)}</section>`;
+    }
+    return `<section class="panel">${empty("没有可阅读的 PDF", "可导入主稿 PDF，或在材料页查看已保存的其他附件。", "file", button("添加材料", "add-files", "plus"))}</section>`;
   }
   const controls = `${button(state.selectingWords ? "退出划词" : "划词翻译", "word-mode", "spark", state.selectingWords ? "primary" : "")}${button(state.marking ? "退出框选" : "框选批注", "mark-toggle", "edit", state.marking ? "primary" : "")}${iconButton("查看本页文本", "page-text", "file")}`;
   const selectionBar = state.selectingWords ? `<div class="reader-selection"><span id="selection-message" role="status">正在读取文字层…</span><div class="actions"><button id="selection-run" type="button" class="button primary" data-action="translate-selection" disabled>翻译所选文字</button>${button("清除选区", "clear-selection")}</div></div>` : "";
@@ -574,6 +590,7 @@ function formattedBytes(value) {
 
 function materialsPane() {
   const item = state.manuscript;
+  const links = reviewLinksMarkup(item);
   const list = files().map(file => {
     const pdf = pdfFiles().some(candidate => String(candidate.id) === String(file.id));
     const base = fileAPI(file.id);
@@ -581,7 +598,7 @@ function materialsPane() {
     const displayKind = kindNames[file.kind] || ({document: "文本稿件", invitation: "审稿邀请"}[file.kind]) || "附件";
     return `<div class="file-row"><span class="file-chip">${icon("file", 16)}</span><div class="file-name"><strong>${html(file.name)}</strong><small>${html([displayKind, formattedBytes(file.size), file.page_count ? `${file.page_count} 页` : "", file.error].filter(Boolean).join(" · "))}</small></div><div class="actions">${pdf ? `<button class="button" type="button" data-action="open-pdf" data-id="${html(file.id)}">阅读</button>${linkButton("带批注 PDF", `${base}/annotated.pdf`, "download")}` : ""}${previewText ? `<button type="button" class="button" data-action="open-text" data-id="${html(file.id)}">查看文本</button>` : ""}${linkButton("原始文件", `${base}/original`, "download", pdf)}</div></div>`;
   }).join("");
-  return `<div class="items-grid"><section class="panel"><header class="panel-header"><h2>审稿材料</h2>${button("添加材料", "add-files", "plus")}</header><div class="panel-body file-list">${list || empty("没有材料", "导入稿件、审稿邀请或补充文件。", "file", "", true)}</div></section><section class="panel"><header class="panel-header"><h2>文献信息</h2>${button("编辑", "edit-metadata", "edit")}</header><div class="panel-body"><dl class="metadata-grid">${[["期刊", item.journal], ["稿件编号", item.manuscript_number], ["作者", authorText(item.authors)], ["DOI", item.doi], ["审稿截止日期", item.due_date?.slice(0, 10)], ["邀请回复期限", item.reply_due_date?.slice(0, 10)], ["日期要求", item.date_requirements], ["标签", item.tags], ["摘要", item.abstract], ["私人备注", item.notes]].map(([key, value]) => `<dt>${key}</dt><dd>${html(value || "未填写")}</dd>`).join("")}</dl><div class="actions">${linkButton("导出 RIS", `${manuscriptAPI()}/bibliography?format=ris`, "download")}${linkButton("导出 BibTeX", `${manuscriptAPI()}/bibliography?format=bib`, "download")}</div></div></section></div>`;
+  return `<div class="items-grid"><section class="panel"><header class="panel-header"><h2>审稿材料</h2>${button("添加材料", "add-files", "plus")}</header><div class="panel-body file-list">${list || empty("没有材料", "导入稿件、审稿邀请或补充文件。", "file", "", true)}</div>${links ? `<section class="panel-body review-links-section"><h3>取稿与评审入口</h3>${links}</section>` : ""}</section><section class="panel"><header class="panel-header"><h2>文献信息</h2>${button("编辑", "edit-metadata", "edit")}</header><div class="panel-body"><dl class="metadata-grid">${[["期刊", item.journal], ["稿件编号", item.manuscript_number], ["作者", authorText(item.authors)], ["DOI", item.doi], ["审稿截止日期", item.due_date?.slice(0, 10)], ["邀请回复期限", item.reply_due_date?.slice(0, 10)], ["日期要求", item.date_requirements], ["标签", item.tags], ["摘要", item.abstract], ["私人备注", item.notes]].map(([key, value]) => `<dt>${key}</dt><dd>${html(value || "未填写")}</dd>`).join("")}</dl><div class="actions">${linkButton("导出 RIS", `${manuscriptAPI()}/bibliography?format=ris`, "download")}${linkButton("导出 BibTeX", `${manuscriptAPI()}/bibliography?format=bib`, "download")}</div></div></section></div>`;
 }
 
 function artifactsOf(kind) {

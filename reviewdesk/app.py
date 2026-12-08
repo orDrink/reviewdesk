@@ -14,12 +14,13 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StrictBool
 
 from . import __version__, exports, reports, translation, workflow
 from .inbox import InboxChanged, PdfInbox
+from .mail_source import extract_review_links
 from .mail_subscription import MailSubscription
 from .state import WorkflowState
 from .storage import Storage
@@ -432,13 +433,19 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
             raise ValueError("请选择文件、粘贴通知邮件或填写稿件标题。")
         suggestions, analysis = await run_in_threadpool(desk.analyze_notice, notification_text,
                                                         analyze_notification, allow_notification_remote)
-        record = await run_in_threadpool(desk.pdf_call, desk.library.create_manuscript, fields, uploads, suggestions)
+        links = await run_in_threadpool(extract_review_links, notification_text,
+                                        trusted_hosts=desk.mail.settings()["download_hosts"])
+        record = await run_in_threadpool(desk.pdf_call, desk.library.create_manuscript, fields, uploads, suggestions, links)
         return {**desk.detail(record["id"]), "import_skipped": record.get("import_skipped", 0),
                 "notification_analysis": analysis}
 
     @app.get("/api/manuscripts/{manuscript_id}")
     def manuscript(manuscript_id: str):
         return desk.detail(manuscript_id)
+
+    @app.get("/api/manuscripts/{manuscript_id}/review-links/{link_id}/open")
+    def open_review_link(manuscript_id: str, link_id: str):
+        return RedirectResponse(desk.library.review_link(manuscript_id, link_id), status_code=303)
 
     @app.patch("/api/manuscripts/{manuscript_id}")
     def edit_manuscript(manuscript_id: str, fields: dict):
@@ -454,7 +461,9 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
             raise ValueError("请选择要添加的文件或粘贴通知邮件。")
         suggestions, analysis = await run_in_threadpool(desk.analyze_notice, notification_text,
                                                         analyze_notification, allow_notification_remote)
-        record = await run_in_threadpool(desk.pdf_call, desk.library.add_uploads, manuscript_id, uploads, suggestions)
+        links = await run_in_threadpool(extract_review_links, notification_text,
+                                        trusted_hosts=desk.mail.settings()["download_hosts"])
+        record = await run_in_threadpool(desk.pdf_call, desk.library.add_uploads, manuscript_id, uploads, suggestions, links)
         return {**desk.detail(manuscript_id), "import_skipped": record.get("import_skipped", 0),
                 "notification_analysis": analysis}
 

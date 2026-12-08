@@ -26,11 +26,15 @@ GATEWAY = "gw.zju.edu.cn"
 EDITORIAL_MANAGER = "editorialmanager.com"
 DOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")
 CONTROLS = re.compile(r"[\x00-\x20\x7f\\]")
-UNSAFE_ACTION = re.compile(
+INVITATION_ACTION = re.compile(
     r"\b(?:accept|decline|disagree|agree|refuse|reject|unsubscribe|consent|respond|response|"
-    r"confirm|reply|login|log[ -]?in|signin|sign[ -]?in|sign[ -]?on|sso|"
-    r"oauth2?|authenticate|authorize|logout|log[ -]?out)(?![a-z])|"
-    r"接受邀请|拒绝邀请|答复邀请|同意审稿|拒绝审稿|登录|登陆",
+    r"confirm|reply|logout|log[ -]?out)(?![a-z])|"
+    r"接受邀请|拒绝邀请|答复邀请|同意审稿|拒绝审稿",
+    re.IGNORECASE,
+)
+AUTH_ACTION = re.compile(
+    r"\b(?:login|log[ -]?in|signin|sign[ -]?in|sign[ -]?on|sso|"
+    r"oauth2?|authenticate|authorize)(?![a-z])|登录|登陆",
     re.IGNORECASE,
 )
 OTHER_DOCUMENT = re.compile(
@@ -51,14 +55,15 @@ SHORT_DOWNLOAD_LABEL = re.compile(
     re.IGNORECASE,
 )
 ACTION_PARAMS = {"action", "cmd", "do", "event", "mode", "op", "operation", "task", "type"}
-ACTION_PREFIX = re.compile(r"^(?:accept|declin|reject|refus|respond|reply|confirm|unsubscribe|oauth|login|signin)", re.IGNORECASE)
+INVITATION_PREFIX = re.compile(r"^(?:accept|declin|reject|refus|respond|reply|confirm|unsubscribe|logout)", re.IGNORECASE)
+AUTH_PREFIX = re.compile(r"^(?:oauth|login|signin)", re.IGNORECASE)
 DNS_SLOTS = BoundedSemaphore(2)
 SPECIAL_IPV6 = tuple(map(ipaddress.ip_network, ("64:ff9b::/96", "64:ff9b:1::/48", "2001::/32", "2002::/16")))
 
 
-def _unsafe_action(text):
+def _unsafe_action(text, *, allow_sign_in=False):
     words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text).replace("_", " ")
-    return bool(UNSAFE_ACTION.search(words))
+    return bool(INVITATION_ACTION.search(words) or (not allow_sign_in and AUTH_ACTION.search(words)))
 
 
 def is_manuscript_download_label(label):
@@ -83,6 +88,28 @@ def _gateway_destination(query):
 
 def resolve_manuscript_url(url, additional_hosts=()):
     """Unwrap known mail redirects offline and return a permitted HTTPS URL."""
+    return _resolve_url(url, additional_hosts)
+
+
+def resolve_review_link(url, *, portal=False):
+    """Normalize an HTTPS link that will be opened only by the user's browser."""
+    return _resolve_url(url, (), manual=True, portal=portal)
+
+
+def _unsafe_query(query, *, portal):
+    for key, value in parse_qsl(query, max_num_fields=96):
+        action = unquote(value).strip()
+        if _unsafe_action(key, allow_sign_in=portal):
+            return True
+        if key.casefold() in ACTION_PARAMS and (
+            _unsafe_action(action, allow_sign_in=portal) or INVITATION_PREFIX.match(action)
+            or (not portal and AUTH_PREFIX.match(action))
+        ):
+            return True
+    return False
+
+
+def _resolve_url(url, additional_hosts, *, manual=False, portal=False):
     if not isinstance(url, str):
         return None
     extra = {host.strip().casefold() for host in additional_hosts}
@@ -93,7 +120,9 @@ def resolve_manuscript_url(url, additional_hosts=()):
                 return None
             parts = urlsplit(url)
             host = parts.hostname or ""
-            if parts.scheme != "https" or not DOMAIN.fullmatch(host) or len(host) > 253 or host.rsplit(".", 1)[-1].isdigit():
+            last_label = host.rsplit(".", 1)[-1]
+            if (parts.scheme != "https" or not DOMAIN.fullmatch(host) or len(host) > 253
+                    or last_label.isdigit() or re.fullmatch(r"0x[0-9a-f]*", last_label)):
                 return None
             if parts.username is not None or parts.password is not None or parts.port not in {None, 443}:
                 return None
@@ -106,18 +135,27 @@ def resolve_manuscript_url(url, additional_hosts=()):
                 if not url.lower().startswith("https://"):
                     url = unquote(url)
                 continue
-            if (not publisher and host not in extra) or host == "track." + EDITORIAL_MANAGER:
+            if (not manual and not publisher and host not in extra) or host == "track." + EDITORIAL_MANAGER:
+                return None
+            if manual and (last_label in {"local", "localhost", "internal", "lan", "home", "corp"} or host.endswith(".home.arpa")):
                 return None
             path = unquote(unquote(parts.path))
-            if path.startswith("//") or CONTROLS.search(path.replace(" ", "")) or _unsafe_action(path):
+            if (path.startswith("//") or CONTROLS.search(path.replace(" ", ""))
+                    or _unsafe_action(path, allow_sign_in=portal)
+                    or any(INVITATION_PREFIX.match(segment) for segment in path.split("/"))):
                 return None
-            for key, value in parse_qsl(parts.query, max_num_fields=96):
-                action = unquote(value).strip()
-                if _unsafe_action(key) or (
-                    key.casefold() in ACTION_PARAMS and (_unsafe_action(action) or ACTION_PREFIX.match(action))
-                ):
+            if _unsafe_query(parts.query, portal=portal):
+                return None
+            fragment = parts.fragment if manual else ""
+            if fragment:
+                decoded = unquote(unquote(fragment))
+                route = urlsplit(decoded)
+                if (route.scheme or route.netloc or route.fragment or CONTROLS.search(decoded.replace(" ", ""))
+                        or _unsafe_action(decoded, allow_sign_in=portal)
+                        or any(INVITATION_PREFIX.match(segment) for segment in route.path.split("/"))
+                        or _unsafe_query(route.query, portal=portal)):
                     return None
-            return parts._replace(netloc=host, path=parts.path or "/", fragment="").geturl()
+            return parts._replace(netloc=host, path=parts.path or "/", fragment=fragment).geturl()
     except (ValueError, UnicodeError):
         pass
     return None

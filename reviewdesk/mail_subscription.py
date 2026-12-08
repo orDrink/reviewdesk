@@ -163,7 +163,7 @@ class MailSubscription:
                             scan.uidvalidity, str(item.uid),
                         ))
                         digest = sha256(identity.encode("utf-8")).hexdigest()
-                        outcome, manuscript_id = self.library.import_mail(digest, item.fields)
+                        outcome, manuscript_id = self.library.import_mail(digest, item.fields, item.review_links)
                         counts["last_imported"] += outcome in {"created", "updated"}
                         if manuscript_id and settings["auto_download_pdf"] and item.pdf_url:
                             downloads.append((manuscript_id, item.pdf_url))

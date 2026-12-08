@@ -10,10 +10,12 @@ from collections.abc import Mapping
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path, PurePosixPath
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pymupdf as fitz
 
+from .mail_source import validate_review_link
 from .storage_imports import PASTED_NOTIFICATION_NAME, collect_uploads
 
 
@@ -100,6 +102,15 @@ CREATE TABLE IF NOT EXISTS mail_receipts (
     manuscript_id TEXT REFERENCES manuscripts(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS mail_receipts_manuscript ON mail_receipts(manuscript_id);
+CREATE TABLE IF NOT EXISTS manuscript_review_links (
+    id TEXT PRIMARY KEY,
+    manuscript_id TEXT NOT NULL REFERENCES manuscripts(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('pdf', 'submission', 'portal')),
+    host TEXT NOT NULL,
+    url TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (manuscript_id, kind)
+);
 """
 
 
@@ -276,6 +287,8 @@ class Storage:
                 (SELECT COUNT(*) FROM annotations a WHERE a.manuscript_id = m.id) AS annotation_count,
                 (m.source = 'mail' OR EXISTS (
                     SELECT 1 FROM mail_receipts r WHERE r.manuscript_id = m.id
+                ) OR EXISTS (
+                    SELECT 1 FROM manuscript_review_links l WHERE l.manuscript_id = m.id
                 )) AND NOT EXISTS (
                     SELECT 1 FROM files f WHERE f.manuscript_id = m.id AND f.kind = 'pdf'
                 ) AS awaiting_pdf
@@ -301,11 +314,18 @@ class Storage:
             files = [dict(row) for row in connection.execute("SELECT * FROM files WHERE manuscript_id = ? ORDER BY rowid", (manuscript_id,))]
             annotations = [_annotation_dict(row) for row in connection.execute("SELECT * FROM annotations WHERE manuscript_id = ? ORDER BY page, rowid", (manuscript_id,))]
             from_mail = bool(connection.execute("SELECT 1 FROM mail_receipts WHERE manuscript_id = ?", (manuscript_id,)).fetchone())
+            links = [dict(row) for row in connection.execute("""
+                SELECT id, kind, host FROM manuscript_review_links WHERE manuscript_id = ?
+                ORDER BY CASE kind WHEN 'submission' THEN 0 WHEN 'pdf' THEN 1 ELSE 2 END
+            """, (manuscript_id,))]
         manuscript["metadata_sources"] = json.loads(manuscript["metadata_sources"])
         manuscript["files"] = files
         manuscript["annotations"] = annotations
         manuscript["file_count"] = len(files)
-        manuscript["awaiting_pdf"] = (from_mail or manuscript["source"] == "mail") and all(file["kind"] != "pdf" for file in files)
+        manuscript["review_links"] = links
+        manuscript["awaiting_pdf"] = bool(links or from_mail or manuscript["source"] == "mail") and all(
+            file["kind"] != "pdf" for file in files
+        )
         manuscript["annotation_count"] = len(annotations)
         manuscript["import_warnings"] = [f"{file['name']} · {message}" for file in files for message in file["error"].splitlines()]
         return manuscript
@@ -334,7 +354,33 @@ class Storage:
         columns = ", ".join(f"{key} = ?" for key in updates)
         connection.execute(f"UPDATE manuscripts SET {columns} WHERE id = ?", (*updates.values(), manuscript_id))
 
-    def create_manuscript(self, fields=None, uploads=(), agent_metadata=None):
+    def _save_review_links(self, connection, manuscript_id, review_links, *, refresh=True):
+        changes = 0
+        for candidate in review_links:
+            kind = candidate.get("kind")
+            if kind not in {"pdf", "submission", "portal"}:
+                continue
+            url = validate_review_link(candidate.get("url"), kind=kind)
+            if not url:
+                continue
+            changes += connection.execute("""
+                INSERT INTO manuscript_review_links VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT (manuscript_id, kind) DO UPDATE SET
+                    host = excluded.host, url = excluded.url, updated_at = excluded.updated_at
+                WHERE ? AND manuscript_review_links.url != excluded.url
+            """, (uuid4().hex, manuscript_id, kind, urlsplit(url).hostname, url, _timestamp(), refresh)).rowcount
+        return changes
+
+    def review_link(self, manuscript_id, link_id):
+        with self._connect() as connection:
+            row = connection.execute("""
+                SELECT kind, url FROM manuscript_review_links WHERE manuscript_id = ? AND id = ?
+            """, (manuscript_id, link_id)).fetchone()
+        if row and (url := validate_review_link(row["url"], kind=row["kind"])):
+            return url
+        raise KeyError("取稿链接不存在。")
+
+    def create_manuscript(self, fields=None, uploads=(), agent_metadata=None, review_links=()):
         manual = _fields(fields or {})
         items = collect_uploads(uploads)
         updates, sources = _automatic_metadata(items, agent_metadata)
@@ -350,6 +396,7 @@ class Storage:
                 now = _timestamp()
                 connection.execute("INSERT INTO manuscripts (id, created_at, updated_at) VALUES (?, ?, ?)", (manuscript_id, now, now))
                 self._save_manuscript(connection, manuscript_id, updates, sources)
+                self._save_review_links(connection, manuscript_id, review_links)
                 skipped = self._write_originals(connection, manuscript_id, items, written)
         except BaseException:
             for original in written:
@@ -357,7 +404,7 @@ class Storage:
             raise
         return {**self.get_manuscript(manuscript_id), "import_skipped": skipped}
 
-    def import_mail(self, digest, values):
+    def import_mail(self, digest, values, review_links=()):
         fields = {key: value for key, value in _agent_fields(values).items() if value}
         number = _identity(fields.get("manuscript_number"))
         title = _identity(fields.get("title"))
@@ -368,7 +415,11 @@ class Storage:
         with self._connect(write=True) as connection:
             receipt = connection.execute("SELECT manuscript_id FROM mail_receipts WHERE digest = ?", (digest,)).fetchone()
             if receipt is not None:
-                return "duplicate", receipt["manuscript_id"]
+                manuscript_id = receipt["manuscript_id"]
+                if manuscript_id and self._save_review_links(connection, manuscript_id, review_links, refresh=False):
+                    connection.execute("UPDATE manuscripts SET updated_at = ? WHERE id = ?", (_timestamp(), manuscript_id))
+                    return "updated", manuscript_id
+                return "duplicate", manuscript_id
             matches = []
             for row in connection.execute("SELECT * FROM manuscripts"):
                 stored_number = _identity(row["manuscript_number"])
@@ -404,12 +455,14 @@ class Storage:
                 sources = {}
                 outcome = "created"
 
-            if updates:
+            links_saved = self._save_review_links(connection, manuscript_id, review_links)
+            if updates or links_saved:
                 sources.update(dict.fromkeys(updates, "邮箱订阅"))
                 if outcome == "created" and "title" not in updates:
                     updates["title"] = updates["manuscript_number"]
                     sources["title"] = "邮箱订阅 · 稿号"
                 self._save_manuscript(connection, manuscript_id, updates, sources)
+                outcome = "updated" if outcome == "duplicate" else outcome
             connection.execute("INSERT INTO mail_receipts VALUES (?, ?)", (digest, manuscript_id))
             return outcome, manuscript_id
 
@@ -424,7 +477,7 @@ class Storage:
     def add_mail_pdf(self, manuscript_id, name, body):
         return self.add_uploads(manuscript_id, [(name, body)], only_if_missing_pdf=True) is not None
 
-    def add_uploads(self, manuscript_id, uploads, agent_metadata=None, *, only_if_missing_pdf=False):
+    def add_uploads(self, manuscript_id, uploads, agent_metadata=None, review_links=(), *, only_if_missing_pdf=False):
         items = collect_uploads(uploads)
         if only_if_missing_pdf and not (len(items) == 1 and items[0].kind == "pdf" and items[0].pages):
             return None
@@ -449,7 +502,8 @@ class Storage:
                         updates[key] = value
                         sources[key] = automatic_sources[key]
                 skipped = self._write_originals(connection, manuscript_id, items, written)
-                if written or updates:
+                links_saved = self._save_review_links(connection, manuscript_id, review_links)
+                if written or updates or links_saved:
                     self._save_manuscript(connection, manuscript_id, updates, sources)
         except BaseException:
             for original in written:

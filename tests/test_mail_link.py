@@ -6,7 +6,7 @@ from urllib.parse import quote
 from unittest.mock import patch
 
 from reviewdesk.mail_download import download_pdf, resolve_manuscript_url
-from reviewdesk.mail_source import MAIL_DEFAULTS, _body_and_link
+from reviewdesk.mail_source import MAIL_DEFAULTS, _body_and_link, extract_review_links
 
 
 class ManuscriptLinkTest(unittest.TestCase):
@@ -20,6 +20,20 @@ class ManuscriptLinkTest(unittest.TestCase):
         self.assertEqual(_body_and_link(plain, b"PLAIN", MAIL_DEFAULTS)[1], target)
         html = f'<p>To view the manuscript, please <a href="{entry}">click here</a>.</p>'
         self.assertEqual(_body_and_link(html, b"HTML", MAIL_DEFAULTS)[1], target)
+        self.assertEqual(extract_review_links(html, subtype=b"HTML"), [{"kind": "submission", "url": target}])
+
+    def test_manual_open_only_retains_named_document_and_portal(self):
+        pdf = "https://files.journal.example/main.pdf"
+        portal = "https://review.journal.example/login"
+        notice = f"""
+        <a href="{pdf}">Download PDF</a>
+        <a href="{portal}">Reviewer Login</a>
+        <a href="https://review.journal.example/?action=accept">View Submission</a>
+        <blockquote><a href="https://old.journal.example/view">View Submission</a></blockquote>
+        """
+        links = {link["kind"]: link["url"] for link in extract_review_links(notice, subtype=b"HTML")}
+        self.assertEqual(links, {"pdf": pdf, "portal": portal})
+        self.assertEqual(_body_and_link(notice, b"HTML", MAIL_DEFAULTS)[1], "")
 
     def test_login_and_untrusted_redirect_fall_back_to_manual(self):
         entry = "https://www.editorialmanager.com/fixture/l.asp"

@@ -199,6 +199,15 @@ body[data-route="manuscript"] .workspace-ribbon {
 .main[data-route="manuscript"] .tab[aria-current="page"] { color: var(--inner-blue); border-color: var(--inner-blue); }
 .main[data-route="manuscript"] .metadata-grid { gap: 10px 15px; }
 .main[data-route="manuscript"] .metadata-grid dt { font-weight: 600; }
+.review-download-actions { display: grid; justify-items: center; gap: 12px; }
+.review-links-list { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.review-download-actions .review-links-list { justify-content: center; }
+.review-links-list li { min-width: 0; max-width: 100%; }
+.review-links-list .button { max-width: 100%; height: 100%; white-space: normal; }
+.review-link-copy { display: grid; min-width: 0; text-align: start; }
+.review-link-copy small { color: var(--inner-muted); font-weight: 400; overflow-wrap: anywhere; }
+.review-links-section { border-top: 1px solid var(--inner-rule); }
+.review-links-section h3 { margin: 0 0 9px; }
 
 .main[data-route="manuscript"] .reader { background: #e9edf1; }
 .main[data-route="manuscript"] .reader-toolbar { background: var(--inner-paper); border-color: var(--inner-rule); }

@@ -29,6 +29,9 @@ class WorkflowState:
                 CREATE TABLE IF NOT EXISTS inbox_settings (
                     id INTEGER PRIMARY KEY CHECK (id = 1), path TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS mail_subscription (
+                    id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS jobs (
                     id TEXT PRIMARY KEY, manuscript_id TEXT NOT NULL, file_id TEXT NOT NULL,
                     mode TEXT NOT NULL, state TEXT NOT NULL, progress REAL NOT NULL DEFAULT 0,
@@ -80,6 +83,16 @@ class WorkflowState:
     def set_inbox_path(self, path: str):
         with self.connect() as db:
             db.execute("INSERT OR REPLACE INTO inbox_settings (id, path) VALUES (1, ?)", (path,))
+
+    def mail_subscription(self) -> dict:
+        with self.connect() as db:
+            row = db.execute("SELECT data FROM mail_subscription WHERE id = 1").fetchone()
+        return json.loads(row["data"]) if row else {}
+
+    def save_mail_subscription(self, data: dict):
+        with self.connect() as db:
+            db.execute("INSERT OR REPLACE INTO mail_subscription (id, data) VALUES (1, ?)",
+                       (json.dumps(data, ensure_ascii=False),))
 
     def jobs(self, manuscript_id: str) -> list[dict]:
         with self.connect() as db:

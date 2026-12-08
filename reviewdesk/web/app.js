@@ -18,6 +18,7 @@ const icons = {
   edit: '<path d="m13 6 5 5M4 20l5-1L20 8a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L5 15z"/>',
   spark: '<path d="m12 2 2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4L12 2Z"/>',
   message: '<path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8z"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/>',
   minus: '<path d="M5 12h14"/>',
   retry: '<path d="M3 12a9 9 0 1 1 3 6.7M3 16v-4h4"/>',
   layers: '<path d="m12 3 9 5-9 5-9-5 9-5zm-9 9 9 5 9-5m-18 4 9 5 9-5"/>',
@@ -55,9 +56,12 @@ const dialog = document.querySelector("dialog");
 const toast = document.querySelector("#toast");
 let toastTimeout;
 let pollTimeout;
+let mailStatusTimeout;
+let mailSettingsRevision = 0;
 let routeTicket = 0;
 const state = {
   inboxSettings: null,
+  mailSettings: null,
   selectingWords: false, wordSelection: null, issueFilter: "all",
   route: "overview", manuscripts: [], manuscript: null, settings: null, filter: "all", search: "", sort: "due", calendar: new Date(), selectedDate: "", tab: "pdf", fileId: "", page: 1, zoom: 100, annotationId: "", translationPage: 1, artifactId: "", artifact: null, marking: false, drafts: new Map(),
 };
@@ -112,7 +116,7 @@ async function api(path, {method = "GET", body, ...rest} = {}) {
   const response = await fetch(path, fetchOptions);
   const result = response.headers.get("content-type")?.includes("json") ? await response.json() : null;
   if (!response.ok) {
-    if (response.status === 404 && path.startsWith("/api/inbox/")) throw new Error("审稿台仍在运行旧版，请关闭启动窗口后重新打开。");
+    if (response.status === 404 && /^\/api\/(inbox|mail)\//.test(path)) throw new Error("审稿台仍在运行旧版，请关闭启动窗口后重新打开。");
     const detail = result?.detail || result?.error;
     const message = Array.isArray(detail) ? detail.map(item => item.msg).join("；") : detail;
     throw new Error(typeof message === "string" ? message : `请求失败（${response.status}）`);
@@ -146,6 +150,10 @@ function dueLabel(value, open = true) {
 function statusLabel(status) {
   const type = status === "reviewing" ? "active" : status === "submitted" ? "done" : "";
   return `<span class="status ${type}">${html(statusNames[status] || status || "待审稿")}</span>`;
+}
+
+function awaitingPdfLabel(item) {
+  return item.awaiting_pdf ? '<span class="status due">待补 PDF</span>' : "";
 }
 
 function formatDateTime(value) {
@@ -222,7 +230,7 @@ function libraryTable(items, compact = false) {
   if (!items.length) {
     return state.manuscripts.length && !compact ? empty("没有符合条件的稿件", "可修改搜索词或筛选条件。", "search") : empty(compact ? "没有待审稿件" : "稿件库为空", "导入 PDF 或审稿邀请，以及相关的补充材料。", "file", button("导入材料", "import", "plus"));
   }
-  return `<div class="table-wrap"><table class="library-table"><thead><tr><th scope="col">稿件</th>${compact ? "" : '<th scope="col">期刊</th>'}<th scope="col">截止日期</th><th scope="col">状态</th></tr></thead><tbody>${items.map(item => `<tr><td><a class="library-title" href="${manuscriptURL(item.id)}"><span class="file-chip">${icon("file", 17)}</span><span>${html(item.title || "未命名稿件")}${item.manuscript_number || compact && item.journal ? `<small class="table-subtitle">${html(item.manuscript_number || item.journal)}</small>` : ""}</span></a></td>${compact ? "" : `<td>${html(item.journal || "未设置")}</td>`}<td>${dueLabel(item.due_date, isOpen(item))}</td><td>${statusLabel(item.status)}</td></tr>`).join("")}</tbody></table></div>`;
+  return `<div class="table-wrap"><table class="library-table"><thead><tr><th scope="col">稿件</th>${compact ? "" : '<th scope="col">期刊</th>'}<th scope="col">截止日期</th><th scope="col">状态</th></tr></thead><tbody>${items.map(item => `<tr><td><a class="library-title" href="${manuscriptURL(item.id)}"><span class="file-chip">${icon("file", 17)}</span><span>${html(item.title || "未命名稿件")}${item.manuscript_number || compact && item.journal ? `<small class="table-subtitle">${html(item.manuscript_number || item.journal)}</small>` : ""}</span></a></td>${compact ? "" : `<td>${html(item.journal || "未设置")}</td>`}<td>${dueLabel(item.due_date, isOpen(item))}</td><td><div class="record-status">${statusLabel(item.status)}${awaitingPdfLabel(item)}</div></td></tr>`).join("")}</tbody></table></div>`;
 }
 
 function overview() {
@@ -251,14 +259,16 @@ function overview() {
 function filteredManuscripts() {
   const query = state.search.trim().toLowerCase();
   const filter = state.filter;
-  const items = state.manuscripts.filter(item => (filter === "all" || (filter === "open" ? isOpen(item) : item.status === filter)) && (!query || [item.title, item.journal, item.doi, item.manuscript_number, authorText(item.authors)].join(" ").toLowerCase().includes(query)));
+  const matchesFilter = item => filter === "all" || filter === item.status
+    || (filter === "open" && isOpen(item)) || (filter === "awaiting_pdf" && item.awaiting_pdf);
+  const items = state.manuscripts.filter(item => matchesFilter(item) && (!query || [item.title, item.journal, item.doi, item.manuscript_number, authorText(item.authors)].join(" ").toLowerCase().includes(query)));
   if (state.sort === "title") return items.sort((a, b) => String(a.title).localeCompare(String(b.title), "zh-CN"));
   if (state.sort === "recent") return items.sort((a, b) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")));
   return items.sort((a, b) => daysUntil(a.due_date) - daysUntil(b.due_date));
 }
 
 function library() {
-  return `${heading("稿件库", "搜索、筛选并打开已导入的审稿材料。")}<section class="panel"><header class="panel-header"><div class="filters"><label class="field search-field">${icon("search", 17)}<input id="library-search" type="search" aria-label="搜索稿件" placeholder="标题、期刊、稿件编号或 DOI" value="${html(state.search)}"></label><select id="library-filter" aria-label="按状态筛选">${options({all: "全部状态", open: "待处理", ...statusNames}, state.filter)}</select><select id="library-sort" aria-label="稿件排序">${options({due: "按截止日期", recent: "按最近更新", title: "按稿件标题"}, state.sort)}</select></div></header><div id="library-results">${libraryTable(filteredManuscripts())}</div></section>`;
+  return `${heading("稿件库", "搜索、筛选并打开已导入的审稿材料。")}<section class="panel"><header class="panel-header"><div class="filters"><label class="field search-field">${icon("search", 17)}<input id="library-search" type="search" aria-label="搜索稿件" placeholder="标题、期刊、稿件编号或 DOI" value="${html(state.search)}"></label><select id="library-filter" aria-label="按状态筛选">${options({all: "全部状态", open: "待处理", awaiting_pdf: "待补 PDF", ...statusNames}, state.filter)}</select><select id="library-sort" aria-label="稿件排序">${options({due: "按截止日期", recent: "按最近更新", title: "按稿件标题"}, state.sort)}</select></div></header><div id="library-results">${libraryTable(filteredManuscripts())}</div></section>`;
 }
 
 function deadlines() {
@@ -278,7 +288,8 @@ function credentialStatus(config) {
 
 function settingsPage() {
   const config = state.settings || {};
-  return `${heading("模型与设置", "配置本地模型或经授权的兼容服务。文件管理和手工批注可以直接使用。")}
+  return `${heading("模型与设置", "管理模型连接、PDF 收件夹和邮件订阅。", button("邮箱订阅", "jump-mail-settings", "mail"))}
+    <div class="settings-stack">
     <div class="items-grid"><section class="panel"><header class="panel-header"><h2>模型连接</h2>${config.model ? `<span class="status ${config.is_remote ? "due" : "active"}">${config.is_remote ? "远程端点" : "本地端点"}</span>` : '<span class="status">未配置</span>'}</header><div class="panel-body"><form id="settings-form" class="settings-stack"><div class="form-grid">
     <label class="form-field">服务类型<select id="provider-select" name="provider">${options(Object.fromEntries(Object.entries(providers).map(([key, [label]]) => [key, label])), config.provider || "ollama")}</select></label>
     <label class="form-field">请求超时（秒）<input name="timeout" type="number" min="5" max="600" value="${html(config.timeout || 120)}" required></label>
@@ -288,13 +299,178 @@ function settingsPage() {
     <label class="form-field wide">API 密钥<input name="api_key" type="password" autocomplete="new-password" placeholder="${config.has_api_key ? "已配置，留空保留" : "使用环境变量或按需要填入"}"><span class="control-hint">手工填写的密钥仅在当前服务进程中有效，长期使用可配置环境变量。</span></label>
     <label class="check wide"><input type="checkbox" name="clear_key">清除本次运行中填写的 API 密钥</label>
     </div><div class="actions"><button class="button primary" type="submit">保存设置</button>${button("测试已保存连接", "test-provider", "check")}</div><p id="settings-result" class="notice" hidden></p></form></div></section>
-    <div class="settings-stack">${inboxSettingsCard()}<section class="panel"><header class="panel-header"><h2>模型与工具接入</h2></header><div class="panel-body"><ul class="resource-list"><li><strong>Ollama 与 LM Studio</strong> 启动本机服务后，填写已安装的模型，选择对应预设地址。<br><a href="https://docs.ollama.com/api/openai-compatibility" target="_blank" rel="noopener noreferrer">Ollama 接口文档</a> · <a href="https://lmstudio.ai/docs/developer/openai-compat" target="_blank" rel="noopener noreferrer">LM Studio 接口文档</a></li><li><strong>OpenAI 兼容 API</strong> 使用支持 Chat Completions 的端点，填写基础地址、模型标识和密钥。<br><a href="https://developers.openai.com/api/reference/resources/chat" target="_blank" rel="noopener noreferrer">Chat Completions 文档</a> · <a href="https://api-docs.deepseek.com/" target="_blank" rel="noopener noreferrer">DeepSeek API 文档</a></li><li><strong>Zotero</strong> 可通过稿件详情导出的 RIS 或 BibTeX 接收文献信息。<br><a href="https://www.zotero.org/support/moving_to_zotero" target="_blank" rel="noopener noreferrer">Zotero 导入文档</a></li></ul></div></section><section class="panel"><header class="panel-header"><h2>审稿保密</h2></header><div class="panel-body"><p class="hint">请按期刊规则选择可用的模型。每次运行前需要确认材料可用于 AI。远程端点还需要当次确认，处理时会向已配置端点发送稿件文本。模型草稿和标记需人工核对后使用。</p></div></section></div></div>`;
+    <div class="settings-stack">${inboxSettingsCard()}<section class="panel"><header class="panel-header"><h2>模型与工具接入</h2></header><div class="panel-body"><ul class="resource-list"><li><strong>Ollama 与 LM Studio</strong> 启动本机服务后，填写已安装的模型，选择对应预设地址。<br><a href="https://docs.ollama.com/api/openai-compatibility" target="_blank" rel="noopener noreferrer">Ollama 接口文档</a> · <a href="https://lmstudio.ai/docs/developer/openai-compat" target="_blank" rel="noopener noreferrer">LM Studio 接口文档</a></li><li><strong>OpenAI 兼容 API</strong> 使用支持 Chat Completions 的端点，填写基础地址、模型标识和密钥。<br><a href="https://developers.openai.com/api/reference/resources/chat" target="_blank" rel="noopener noreferrer">Chat Completions 文档</a> · <a href="https://api-docs.deepseek.com/" target="_blank" rel="noopener noreferrer">DeepSeek API 文档</a></li><li><strong>Zotero</strong> 可通过稿件详情导出的 RIS 或 BibTeX 接收文献信息。<br><a href="https://www.zotero.org/support/moving_to_zotero" target="_blank" rel="noopener noreferrer">Zotero 导入文档</a></li></ul></div></section><section class="panel"><header class="panel-header"><h2>审稿保密</h2></header><div class="panel-body"><p class="hint">请按期刊规则选择可用的模型。每次运行前需要确认材料可用于 AI。远程端点还需要当次确认，处理时会向已配置端点发送稿件文本。模型草稿和标记需人工核对后使用。</p></div></section></div></div>
+    ${mailSettingsCard()}</div>`;
 }
 
 function inboxSettingsCard() {
   const current = state.inboxSettings || {};
   const defaultPath = current.default_path ? `默认路径为 <code>${html(current.default_path)}</code>。` : "";
   return `<section class="panel" id="inbox-settings" tabindex="-1"><header class="panel-header"><h2>PDF 收件夹</h2></header><div class="panel-body"><form id="inbox-settings-form" class="settings-stack"><p class="hint">把下载的主稿 PDF 保存到这个文件夹，打开导入窗口就能直接选择。</p><label class="form-field">收件夹路径<input name="path" type="text" value="${html(current.path)}" spellcheck="false" autocomplete="off" placeholder="填写本地文件夹的完整路径" aria-describedby="inbox-path-hint"><span id="inbox-path-hint" class="control-hint inbox-path">${defaultPath}留空后保存可恢复默认路径。</span></label><div class="actions"><button class="button primary" type="submit">保存收件夹</button>${button("恢复默认", "reset-inbox", "retry")}</div><p class="notice error" data-form-error hidden></p>${current.error ? `<p class="notice error" data-inbox-read-error>${html(current.error)}</p>` : ""}</form></div></section>`;
+}
+
+function mailSettingsCard() {
+  const config = state.mailSettings || {};
+  if (config.error) return `<section class="panel" id="mail-settings" tabindex="-1" aria-labelledby="mail-settings-title"><header class="panel-header"><h2 id="mail-settings-title">邮箱订阅</h2></header><div class="panel-body"><p class="notice error">${html(config.error)}</p></div></section>`;
+  return `<section class="panel" id="mail-settings" tabindex="-1" aria-labelledby="mail-settings-title">
+    <header class="panel-header"><h2 id="mail-settings-title">邮箱订阅</h2><div class="actions"><span class="status" id="mail-enabled"></span><a class="button" href="#library?filter=awaiting_pdf">查看待补 PDF</a></div></header>
+    <div class="panel-body"><form id="mail-settings-form" class="settings-stack">
+      <p class="hint">审稿台运行时会通过 IMAP TLS 只读检查邮件，在本机提取稿件信息。导入后可打开记录，从 PDF 收件夹选择已下载的主稿。</p>
+      <label class="check"><input type="checkbox" name="enabled"${config.enabled ? " checked" : ""}>自动检查邮箱</label>
+      <div class="items-grid">
+        <fieldset class="mail-fields">
+          <legend>邮箱连接</legend>
+          <div class="form-grid">
+            ${formRow("IMAP 服务器", "host", config.host, 'placeholder="imap.example.org" autocomplete="off" spellcheck="false" maxlength="253"')}
+            <label class="form-field">TLS 端口<input name="port" type="number" min="1" max="65535" value="${html(config.port ?? 993)}" required></label>
+            ${formRow("邮箱账号", "username", config.username, 'placeholder="reviewer@example.org" autocomplete="off" spellcheck="false" maxlength="254"', true)}
+            ${formRow("邮件文件夹", "folder", config.folder ?? "INBOX", 'autocomplete="off" spellcheck="false" maxlength="255"', true)}
+            <label class="form-field wide">授权码环境变量<input name="password_env" type="text" value="${html(config.password_env ?? "REVIEWDESK_IMAP_PASSWORD")}" placeholder="REVIEWDESK_IMAP_PASSWORD" maxlength="128" autocomplete="off" spellcheck="false"><span id="mail-credential" class="control-hint"></span></label>
+            <label class="form-field wide">邮箱授权码<input name="password" type="password" autocomplete="new-password" placeholder="使用环境变量或在此临时填写"><span class="control-hint">手工填写的授权码仅在当前服务进程中有效。</span></label>
+            <label class="check wide"><input type="checkbox" name="clear_password">清除本次运行中填写的授权码</label>
+          </div>
+        </fieldset>
+        <fieldset class="mail-fields">
+          <legend>识别规则与检查频率</legend>
+          <div class="form-grid">
+            <label class="form-field wide">发件地址或域名<textarea name="sender_filters" placeholder="editorial@example.org&#10;@journals.example.org" spellcheck="false">${html((config.sender_filters || []).join("\n"))}</textarea><span class="control-hint">每行填写一个地址或以 @ 开头的域名。</span></label>
+            <label class="form-field wide">主题关键词<textarea name="subject_keywords" placeholder="Invitation to Review&#10;审稿邀请">${html((config.subject_keywords || []).join("\n"))}</textarea><span class="control-hint">每行一个，命中任一即可。留空使用内置的中英文审稿通知规则。</span></label>
+            <label class="form-field">检查间隔（分钟）<input name="poll_minutes" type="number" min="1" max="1440" value="${html(config.poll_minutes ?? 15)}" required></label>
+            <label class="form-field">首次检查最近（天）<input name="lookback_days" type="number" min="1" max="90" value="${html(config.lookback_days ?? 7)}" required></label>
+          </div>
+        </fieldset>
+      </div>
+      <fieldset class="mail-fields">
+        <legend>主稿 PDF</legend>
+        <div class="settings-stack">
+          <label class="check"><input type="checkbox" name="auto_download_pdf"${config.auto_download_pdf === false ? "" : " checked"}>尝试从通知中的查看投稿链接获取主稿 PDF</label>
+          <p class="hint">支持 Editorial Manager，也能解析浙江大学网关包裹的期刊链接。需要登录、下载超时或未取得 PDF 时，稿件会留在待补 PDF 列表。</p>
+          <label class="form-field">额外信任的 HTTPS 域名<textarea name="download_hosts" placeholder="journals.example.org" spellcheck="false">${html((config.download_hosts || []).join("\n"))}</textarea><span class="control-hint">每行一个域名，只添加你认得的期刊平台。</span></label>
+        </div>
+      </fieldset>
+      <div class="actions"><button class="button primary" type="submit">保存邮箱设置</button>${button("测试连接", "test-mail", "check")}${button("检查新邮件", "sync-mail", "retry")}</div>
+      <p class="hint" id="mail-status" role="status"></p><p class="notice error" id="mail-status-error" hidden></p>
+      <p class="notice" id="mail-action-result" role="status" hidden></p><p class="notice error" data-form-error role="alert" hidden></p>
+    </form></div></section>`;
+}
+
+function paintMailSettings() {
+  const form = document.querySelector("#mail-settings-form");
+  const config = state.mailSettings;
+  if (!form || !config) return;
+  const {running, last_checked_at, last_success_at, last_error, last_imported, last_scanned, last_downloaded, has_more} = config.status || {};
+  const badge = document.querySelector("#mail-enabled");
+  badge.textContent = config.enabled ? "自动检查已开启" : "自动检查已关闭";
+  badge.classList.toggle("active", Boolean(config.enabled));
+  const credential = form.querySelector("#mail-credential");
+  credential.textContent = config.password_configured ? "服务已读取授权码。" : "服务暂未读取授权码。设置环境变量后请重新启动审稿台。";
+  form.elements.password.placeholder = config.password_configured ? "已配置，留空保留" : "使用环境变量或在此临时填写";
+  const status = form.querySelector("#mail-status");
+  if (running) status.textContent = "正在检查邮件…";
+  else if (last_error && last_checked_at) status.textContent = `最近检查 ${formatDateTime(last_checked_at)}，未完成。`;
+  else if (last_success_at) {
+    const counts = [`检查 ${last_scanned ?? 0} 封邮件`, `录入或更新 ${last_imported ?? 0} 条稿件`];
+    if (config.auto_download_pdf || last_downloaded) counts.push(`获取 ${last_downloaded ?? 0} 份 PDF`);
+    const queued = has_more ? (config.enabled ? "还有邮件等待下一轮检查。" : "还有邮件可继续检查。") : "";
+    status.textContent = `最近同步 ${formatDateTime(last_success_at)}，${counts.join("，")}。${queued}`;
+  }
+  else status.textContent = "尚未检查邮件。";
+  const error = form.querySelector("#mail-status-error");
+  error.textContent = last_error || "";
+  error.hidden = !last_error;
+  const busy = form.getAttribute("aria-busy") === "true";
+  form.querySelector('[type="submit"]').disabled = busy;
+  for (const button of form.querySelectorAll("[data-action]")) button.disabled = busy || Boolean(running);
+}
+
+function scheduleMailStatus() {
+  clearTimeout(mailStatusTimeout);
+  if (state.route !== "settings") return;
+  const config = state.mailSettings;
+  if (config?.enabled || config?.status?.running) {
+    mailStatusTimeout = setTimeout(refreshMailStatus, config.status?.running ? 1500 : 15_000);
+  }
+}
+
+async function refreshMailStatus() {
+  const ticket = routeTicket;
+  const revision = mailSettingsRevision;
+  try {
+    if (document.hidden && !state.mailSettings?.status?.running) return;
+    const config = await api("/api/mail/settings");
+    if (ticket !== routeTicket || revision !== mailSettingsRevision) return;
+    state.mailSettings = config;
+    paintMailSettings();
+  } catch {
+    // Keep the most recent status and retry on the next refresh.
+  } finally {
+    if (ticket === routeTicket && revision === mailSettingsRevision) scheduleMailStatus();
+  }
+}
+
+async function withMailRequest(form, request) {
+  mailSettingsRevision += 1;
+  clearTimeout(mailStatusTimeout);
+  form.setAttribute("aria-busy", "true");
+  paintMailSettings();
+  try {
+    await request();
+  } finally {
+    form.removeAttribute("aria-busy");
+    paintMailSettings();
+    scheduleMailStatus();
+  }
+}
+
+async function saveMailSettings(form) {
+  const fields = Object.fromEntries(new FormData(form));
+  const rules = value => value.split(/\r?\n/).map(entry => entry.trim()).filter(Boolean);
+  const body = {
+    enabled: Boolean(fields.enabled),
+    host: fields.host.trim(),
+    port: Number(fields.port),
+    username: fields.username.trim(),
+    folder: fields.folder.trim(),
+    password_env: fields.password_env.trim(),
+    sender_filters: rules(fields.sender_filters),
+    subject_keywords: rules(fields.subject_keywords),
+    auto_download_pdf: Boolean(fields.auto_download_pdf),
+    download_hosts: rules(fields.download_hosts),
+    poll_minutes: Number(fields.poll_minutes),
+    lookback_days: Number(fields.lookback_days),
+    clear_password: Boolean(fields.clear_password),
+  };
+  if (fields.password && !body.clear_password) body.password = fields.password;
+  const result = form.querySelector("#mail-action-result");
+  result.hidden = true;
+  await withMailRequest(form, async () => {
+    const config = await api("/api/mail/settings", {method: "PUT", body});
+    if (!form.isConnected) return;
+    state.mailSettings = config;
+    if (form.elements.password.value === fields.password) form.elements.password.value = "";
+    form.elements.clear_password.checked = false;
+    toastMessage("邮箱设置已保存。");
+  });
+}
+
+async function runMailAction(control, action) {
+  const form = control.form;
+  const notice = form.querySelector("#mail-action-result");
+  notice.hidden = true;
+  form.querySelector("[data-form-error]").hidden = true;
+  await withMailRequest(form, async () => {
+    try {
+      const result = await api(`/api/mail/${action}`, {method: "POST"});
+      if (!form.isConnected) return;
+      if (result.status) state.mailSettings.status = result.status;
+      notice.classList.remove("error");
+      notice.textContent = result.message || (action === "test" ? "邮箱连接成功。" : "已开始检查邮件。");
+    } catch (error) {
+      notice.classList.add("error");
+      notice.textContent = error.message;
+    }
+    notice.hidden = false;
+  });
 }
 
 function files() {
@@ -364,7 +540,11 @@ function readerIssuesMarkup(file) {
 
 function readerPane() {
   const file = currentPdf();
-  if (!file) return `<section class="panel">${empty("没有可阅读的 PDF", "可导入主稿 PDF，或在材料页查看已保存的其他附件。", "file", button("添加材料", "add-files", "plus"))}</section>`;
+  if (!file) {
+    return state.manuscript.awaiting_pdf
+      ? `<section class="panel">${empty("等待主稿 PDF", "审稿通知的信息已录入。下载主稿后，可从 PDF 收件夹选择或直接上传。", "file")}</section>`
+      : `<section class="panel">${empty("没有可阅读的 PDF", "可导入主稿 PDF，或在材料页查看已保存的其他附件。", "file", button("添加材料", "add-files", "plus"))}</section>`;
+  }
   const controls = `${button(state.selectingWords ? "退出划词" : "划词翻译", "word-mode", "spark", state.selectingWords ? "primary" : "")}${button(state.marking ? "退出框选" : "框选批注", "mark-toggle", "edit", state.marking ? "primary" : "")}${iconButton("查看本页文本", "page-text", "file")}`;
   const selectionBar = state.selectingWords ? `<div class="reader-selection"><span id="selection-message" role="status">正在读取文字层…</span><div class="actions"><button id="selection-run" type="button" class="button primary" data-action="translate-selection" disabled>翻译所选文字</button>${button("清除选区", "clear-selection")}</div></div>` : "";
   return `<div class="reader-grid">
@@ -547,7 +727,8 @@ function manuscriptPage() {
   const item = state.manuscript;
   const tabs = [["pdf", "PDF 与批注"], ["materials", "材料与文献信息"], ["translation", "翻译"], ["report", "审稿意见"]];
   const content = state.tab === "materials" ? materialsPane() : state.tab === "translation" ? translationPane() : state.tab === "report" ? reportPane() : readerPane();
-  return `<section class="page-heading detail-heading"><div><h1>${html(item.title || "未命名稿件")}</h1><div class="detail-meta">${item.journal ? `<span>${html(item.journal)}</span>` : ""}${item.manuscript_number ? `<span>${html(item.manuscript_number)}</span>` : ""}${statusLabel(item.status)}<span>${icon("calendar", 16)} ${dueLabel(item.due_date, isOpen(item))}</span></div></div><div class="actions">${button("编辑信息", "edit-metadata", "edit")}${button("自动化处理", "start-full", "spark", "primary")}</div></section><div id="job-banner">${jobsMarkup()}</div><nav class="tabs" aria-label="稿件工作区">${tabs.map(([key, name]) => `<a href="${manuscriptURL(item.id, key)}" class="tab"${state.tab === key ? ' aria-current="page"' : ""}>${name}</a>`).join("")}</nav><div id="manuscript-pane">${content}</div>`;
+  const mainAction = item.awaiting_pdf ? button("补传 PDF", "add-files", "upload", "primary") : button("自动化处理", "start-full", "spark", "primary");
+  return `<section class="page-heading detail-heading"><div><h1>${html(item.title || "未命名稿件")}</h1><div class="detail-meta">${item.journal ? `<span>${html(item.journal)}</span>` : ""}${item.manuscript_number ? `<span>${html(item.manuscript_number)}</span>` : ""}${statusLabel(item.status)}${awaitingPdfLabel(item)}<span>${icon("calendar", 16)} ${dueLabel(item.due_date, isOpen(item))}</span></div></div><div class="actions">${button("编辑信息", "edit-metadata", "edit")}${mainAction}</div></section><div id="job-banner">${jobsMarkup()}</div><nav class="tabs" aria-label="稿件工作区">${tabs.map(([key, name]) => `<a href="${manuscriptURL(item.id, key)}" class="tab"${state.tab === key ? ' aria-current="page"' : ""}>${name}</a>`).join("")}</nav><div id="manuscript-pane">${content}</div>`;
 }
 
 function displayError(error) {
@@ -559,6 +740,7 @@ function renderMain() {
   main.setAttribute("aria-busy", "false");
   main.innerHTML = state.route === "library" ? library() : state.route === "deadlines" ? deadlines() : state.route === "settings" ? settingsPage() : state.route === "manuscript" ? manuscriptPage() : overview();
   if (state.route === "manuscript") wirePageImage();
+  if (state.route === "settings") paintMailSettings();
 }
 
 function wirePageImage() {
@@ -702,6 +884,7 @@ async function bilingualReview() {
 
 async function route() {
   clearTimeout(pollTimeout);
+  clearTimeout(mailStatusTimeout);
   const ticket = ++routeTicket;
   const hash = location.hash.slice(1) || "overview";
   const [path, rawQuery = ""] = hash.split("?");
@@ -734,17 +917,27 @@ async function route() {
   renderShell();
   main.setAttribute("aria-busy", "true");
   try {
-    const request = state.route === "manuscript" ? api(`/api/manuscripts/${encodeURIComponent(decodeURIComponent(rawId))}`) : state.route === "settings" ? Promise.all([api("/api/settings"), api("/api/inbox/settings").catch(error => ({error: error.message}))]) : api("/api/manuscripts");
+    const request = state.route === "manuscript" ? api(`/api/manuscripts/${encodeURIComponent(decodeURIComponent(rawId))}`)
+      : state.route === "settings" ? Promise.all([
+        api("/api/settings"),
+        api("/api/inbox/settings").catch(error => ({error: error.message})),
+        api("/api/mail/settings").catch(error => ({error: error.message})),
+      ]) : api("/api/manuscripts");
     const data = await request;
     if (ticket !== routeTicket) return;
     if (state.route === "manuscript") {
       setManuscript(data);
       await loadArtifact();
-    } else if (state.route === "settings") [state.settings, state.inboxSettings] = data;
+    } else if (state.route === "settings") [state.settings, state.inboxSettings, state.mailSettings] = data;
     else state.manuscripts = Array.isArray(data) ? data : data?.items || [];
     if (ticket === routeTicket) {
       renderMain();
-      if (state.route === "settings" && new URLSearchParams(rawQuery).get("section") === "inbox") document.querySelector("#inbox-settings")?.focus();
+      if (state.route === "settings") {
+        const section = new URLSearchParams(rawQuery).get("section");
+        if (section === "inbox") document.querySelector("#inbox-settings")?.focus();
+        if (section === "mail") document.querySelector("#mail-settings")?.focus();
+        scheduleMailStatus();
+      }
       schedulePoll();
     }
   } catch (error) {
@@ -801,9 +994,31 @@ function renderJobs() {
 
 function schedulePoll() {
   clearTimeout(pollTimeout);
+  if (["library", "overview"].includes(state.route)) {
+    pollTimeout = setTimeout(pollLibrary, 30_000);
+    return;
+  }
   if (state.route !== "manuscript" || !state.manuscript) return;
   const job = state.manuscript.jobs?.find(item => activeStates.has(item.state));
   if (job) pollTimeout = setTimeout(() => pollJob(job.id), 1350);
+}
+
+async function pollLibrary() {
+  const ticket = routeTicket;
+  try {
+    if (document.hidden) return;
+    const data = await api("/api/manuscripts");
+    if (ticket !== routeTicket) return;
+    const items = Array.isArray(data) ? data : data?.items || [];
+    if (JSON.stringify(items) === JSON.stringify(state.manuscripts)) return;
+    state.manuscripts = items;
+    if (state.route === "library") updateLibrary();
+    else renderMain();
+  } catch {
+    // The list remains usable and will be retried at the next interval.
+  } finally {
+    if (ticket === routeTicket) schedulePoll();
+  }
 }
 
 async function pollJob(jobId) {
@@ -1052,7 +1267,7 @@ function importModal(append = false) {
 
 async function handleForm(event, action) {
   event.preventDefault();
-  const form = event.currentTarget;
+  const form = event.target;
   const submit = event.submitter || form.querySelector('button[type="submit"]');
   const errorNode = form.querySelector("[data-form-error]");
   if (submit?.disabled) return;
@@ -1224,6 +1439,7 @@ async function testProvider() {
 
 const actionHandlers = {
   import: () => importModal(),
+  "jump-mail-settings": () => document.querySelector("#mail-settings")?.focus(),
   "dialog-close": () => dialog.close(),
   "calendar-prev": () => { state.calendar = new Date(state.calendar.getFullYear(), state.calendar.getMonth() - 1, 1); state.selectedDate = ""; updateCalendar(); },
   "calendar-next": () => { state.calendar = new Date(state.calendar.getFullYear(), state.calendar.getMonth() + 1, 1); state.selectedDate = ""; updateCalendar(); },
@@ -1253,6 +1469,8 @@ const actionHandlers = {
   "review-clear-selection": () => resetReviewSelection(false),
   "review-bilingual": bilingualReview,
   "test-provider": testProvider,
+  "test-mail": control => runMailAction(control, "test"),
+  "sync-mail": control => runMailAction(control, "sync"),
   "reset-inbox": control => {
     const form = control.form;
     if (form.querySelector('button[type="submit"]').disabled) return;
@@ -1354,6 +1572,7 @@ function updateReviewForm(field) {
 document.addEventListener("submit", event => {
   const form = event.target;
   if (form.id === "review-compose") handleForm(event, composeReview);
+  if (form.id === "mail-settings-form") handleForm(event, () => saveMailSettings(form));
   if (form.id === "inbox-settings-form") handleForm(event, async () => {
     const path = form.elements.path.value.trim();
     state.inboxSettings = await api("/api/inbox/settings", {method: "PUT", body: {path}});

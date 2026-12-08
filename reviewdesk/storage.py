@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS manuscripts (
     reply_due_date TEXT NOT NULL DEFAULT '',
     date_requirements TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'inbox',
+    source TEXT NOT NULL DEFAULT 'manual',
     abstract TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
     tags TEXT NOT NULL DEFAULT '',
@@ -94,11 +95,20 @@ CREATE TABLE IF NOT EXISTS annotations (
 );
 CREATE INDEX IF NOT EXISTS annotations_manuscript ON annotations(manuscript_id);
 CREATE INDEX IF NOT EXISTS annotations_file_page ON annotations(file_id, page);
+CREATE TABLE IF NOT EXISTS mail_receipts (
+    digest TEXT PRIMARY KEY,
+    manuscript_id TEXT REFERENCES manuscripts(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS mail_receipts_manuscript ON mail_receipts(manuscript_id);
 """
 
 
 def _timestamp():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _identity(value):
+    return " ".join(unicodedata.normalize("NFKC", value or "").casefold().split())
 
 
 def _fields(values):
@@ -226,12 +236,13 @@ class Storage:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript(SCHEMA)
             connection.execute("BEGIN IMMEDIATE")
-            for table, fields in (("manuscripts", ("reply_due_date", "date_requirements")),
+            for table, fields in (("manuscripts", ("reply_due_date", "date_requirements", "source")),
                                   ("annotations", ("comment_zh", "comment_en"))):
                 columns = {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
                 for name in fields:
                     if name not in columns:
-                        connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
+                        default = "manual" if name == "source" else ""
+                        connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} TEXT NOT NULL DEFAULT '{default}'")
 
     @contextmanager
     def _connect(self, *, write=False):
@@ -262,7 +273,12 @@ class Storage:
         sql = """
             SELECT m.*,
                 (SELECT COUNT(*) FROM files f WHERE f.manuscript_id = m.id) AS file_count,
-                (SELECT COUNT(*) FROM annotations a WHERE a.manuscript_id = m.id) AS annotation_count
+                (SELECT COUNT(*) FROM annotations a WHERE a.manuscript_id = m.id) AS annotation_count,
+                (m.source = 'mail' OR EXISTS (
+                    SELECT 1 FROM mail_receipts r WHERE r.manuscript_id = m.id
+                )) AND NOT EXISTS (
+                    SELECT 1 FROM files f WHERE f.manuscript_id = m.id AND f.kind = 'pdf'
+                ) AS awaiting_pdf
             FROM manuscripts m
             WHERE (? = '' OR m.status = ?)
                 AND (? = '' OR instr(lower(m.title || ' ' || m.journal || ' ' || m.manuscript_number
@@ -275,6 +291,7 @@ class Storage:
         for row in rows:
             value = dict(row)
             value["metadata_sources"] = json.loads(value["metadata_sources"])
+            value["awaiting_pdf"] = bool(value["awaiting_pdf"])
             result.append(value)
         return result
 
@@ -283,10 +300,12 @@ class Storage:
             manuscript = self._manuscript(connection, manuscript_id)
             files = [dict(row) for row in connection.execute("SELECT * FROM files WHERE manuscript_id = ? ORDER BY rowid", (manuscript_id,))]
             annotations = [_annotation_dict(row) for row in connection.execute("SELECT * FROM annotations WHERE manuscript_id = ? ORDER BY page, rowid", (manuscript_id,))]
+            from_mail = bool(connection.execute("SELECT 1 FROM mail_receipts WHERE manuscript_id = ?", (manuscript_id,)).fetchone())
         manuscript["metadata_sources"] = json.loads(manuscript["metadata_sources"])
         manuscript["files"] = files
         manuscript["annotations"] = annotations
         manuscript["file_count"] = len(files)
+        manuscript["awaiting_pdf"] = (from_mail or manuscript["source"] == "mail") and all(file["kind"] != "pdf" for file in files)
         manuscript["annotation_count"] = len(annotations)
         manuscript["import_warnings"] = [f"{file['name']} · {message}" for file in files for message in file["error"].splitlines()]
         return manuscript
@@ -338,21 +357,95 @@ class Storage:
             raise
         return {**self.get_manuscript(manuscript_id), "import_skipped": skipped}
 
-    def add_uploads(self, manuscript_id, uploads, agent_metadata=None):
+    def import_mail(self, digest, values):
+        fields = {key: value for key, value in _agent_fields(values).items() if value}
+        number = _identity(fields.get("manuscript_number"))
+        title = _identity(fields.get("title"))
+        journal = _identity(fields.get("journal"))
+        if not fields or not (number or title):
+            return "ignored", None
+
+        with self._connect(write=True) as connection:
+            receipt = connection.execute("SELECT manuscript_id FROM mail_receipts WHERE digest = ?", (digest,)).fetchone()
+            if receipt is not None:
+                return "duplicate", receipt["manuscript_id"]
+            matches = []
+            for row in connection.execute("SELECT * FROM manuscripts"):
+                stored_number = _identity(row["manuscript_number"])
+                stored_journal = _identity(row["journal"])
+                if journal and stored_journal and journal != stored_journal:
+                    continue
+                if number and stored_number:
+                    if number == stored_number:
+                        matches.append((2, journal == stored_journal, dict(row)))
+                elif title and title == _identity(row["title"]):
+                    matches.append((1, journal == stored_journal, dict(row)))
+            matches.sort(key=lambda match: match[:2], reverse=True)
+            if len(matches) > 1 and matches[0][:2] == matches[1][:2]:
+                return "ignored", None
+
+            if matches:
+                current = matches[0][2]
+                manuscript_id = current["id"]
+                sources = json.loads(current["metadata_sources"])
+                updates = {
+                    key: value for key, value in fields.items()
+                    if (not current[key] and sources.get(key) != "手动填写")
+                    or (key == "title" and sources.get(key) == "邮箱订阅 · 稿号")
+                }
+                outcome = "updated" if updates else "duplicate"
+            else:
+                manuscript_id, stamp = uuid4().hex, _timestamp()
+                connection.execute(
+                    "INSERT INTO manuscripts (id, source, created_at, updated_at) VALUES (?, 'mail', ?, ?)",
+                    (manuscript_id, stamp, stamp),
+                )
+                updates = fields
+                sources = {}
+                outcome = "created"
+
+            if updates:
+                sources.update(dict.fromkeys(updates, "邮箱订阅"))
+                if outcome == "created" and "title" not in updates:
+                    updates["title"] = updates["manuscript_number"]
+                    sources["title"] = "邮箱订阅 · 稿号"
+                self._save_manuscript(connection, manuscript_id, updates, sources)
+            connection.execute("INSERT INTO mail_receipts VALUES (?, ?)", (digest, manuscript_id))
+            return outcome, manuscript_id
+
+    def mail_pdf_needed(self, manuscript_id):
+        with self._connect() as connection:
+            return bool(connection.execute("""
+                SELECT 1 FROM manuscripts m WHERE m.id = ? AND NOT EXISTS (
+                    SELECT 1 FROM files f WHERE f.manuscript_id = m.id AND f.kind = 'pdf'
+                )
+            """, (manuscript_id,)).fetchone())
+
+    def add_mail_pdf(self, manuscript_id, name, body):
+        return self.add_uploads(manuscript_id, [(name, body)], only_if_missing_pdf=True) is not None
+
+    def add_uploads(self, manuscript_id, uploads, agent_metadata=None, *, only_if_missing_pdf=False):
         items = collect_uploads(uploads)
+        if only_if_missing_pdf and not (len(items) == 1 and items[0].kind == "pdf" and items[0].pages):
+            return None
         automatic, automatic_sources = _automatic_metadata(items, agent_metadata)
         written = []
         try:
             with self._connect(write=True) as connection:
                 current = self._manuscript(connection, manuscript_id)
+                if only_if_missing_pdf and connection.execute(
+                    "SELECT 1 FROM files WHERE manuscript_id = ? AND kind = 'pdf'", (manuscript_id,)
+                ).fetchone():
+                    return None
                 sources = json.loads(current["metadata_sources"])
                 updates = {}
                 for key, value in automatic.items():
                     source = sources.get(key, "")
                     missing = not current[key] and source != "手动填写"
                     fallback_title = key == "title" and current[key] == "未命名稿件" and source != "手动填写"
-                    filename_title = key == "title" and source.startswith("文件名 · ") and not automatic_sources[key].startswith("文件名 · ")
-                    if missing or fallback_title or filename_title:
+                    inferred_title = (key == "title" and (source.startswith("文件名 · ") or source == "邮箱订阅 · 稿号")
+                                      and not automatic_sources[key].startswith("文件名 · "))
+                    if missing or fallback_title or inferred_title:
                         updates[key] = value
                         sources[key] = automatic_sources[key]
                 skipped = self._write_originals(connection, manuscript_id, items, written)

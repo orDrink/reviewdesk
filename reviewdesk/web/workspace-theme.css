@@ -176,6 +176,18 @@ body[data-route="manuscript"] .workspace-ribbon {
 
 .main[data-route="settings"] :is(.items-grid, .settings-stack) { gap: clamp(14px, 1.8vw, 23px); }
 .main[data-route="settings"] .resource-list li + li { margin-top: 11px; }
+.main[data-route="settings"] #mail-settings { scroll-margin-top: 82px; }
+.main[data-route="settings"] .mail-fields {
+  min-width: 0;
+  margin: 0;
+  padding: 12px 14px 14px;
+  border: 1px solid var(--inner-rule);
+}
+.main[data-route="settings"] .mail-fields legend { padding-inline: 5px; color: var(--inner-ink); font-weight: 650; }
+.main[data-route="settings"] .mail-fields textarea { min-height: 70px; }
+.main[data-route="settings"] #mail-status { margin: 0; }
+
+.record-status { display: flex; flex-wrap: wrap; gap: 4px 6px; }
 .main[data-route="settings"] :is(.inbox-path, #credential-status) code {
   font-family: var(--editorial-mono, Consolas, monospace);
   overflow-wrap: anywhere;

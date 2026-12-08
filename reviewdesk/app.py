@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, StrictBool
 
 from . import __version__, exports, reports, translation, workflow
 from .inbox import InboxChanged, PdfInbox
+from .mail_subscription import MailSubscription
 from .state import WorkflowState
 from .storage import Storage
 from .storage_imports import pasted_notification
@@ -95,6 +96,7 @@ class Desk:
     def __init__(self, data_dir: Path):
         self.library = Storage(data_dir)
         self.state = WorkflowState(data_dir)
+        self.mail = MailSubscription(self.state, self.library, self.pdf_call)
         inbox_parent = data_dir.parent if data_dir == DEFAULT_DATA_DIR.resolve() else data_dir
         self.inbox = PdfInbox(self.state, inbox_parent / "待导入PDF")
         self.lock = RLock()
@@ -326,9 +328,11 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         desk.state.recover_interrupted()
         desk.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reviewdesk")
         desk.pdf_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reviewdesk-pdf")
+        desk.mail.start()
         try:
             yield
         finally:
+            desk.mail.close()
             for job_id in list(desk.events):
                 desk.cancel_job(job_id)
             desk.executor.shutdown(wait=False, cancel_futures=True)
@@ -401,6 +405,22 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
     @app.get("/api/inbox/files")
     def inbox_files(q: str = Query(default="", max_length=255)):
         return desk.inbox.files(q)
+
+    @app.get("/api/mail/settings")
+    def mail_settings():
+        return desk.mail.settings()
+
+    @app.put("/api/mail/settings")
+    def save_mail_settings(fields: dict):
+        return desk.mail.configure(fields)
+
+    @app.post("/api/mail/test")
+    def test_mail():
+        return desk.mail.test()
+
+    @app.post("/api/mail/sync", status_code=202)
+    def sync_mail():
+        return desk.mail.sync()
 
     @app.post("/api/manuscripts", status_code=201)
     async def add_manuscript(files: list[UploadFile] = File(default=[]), metadata: str = Form(default="{}"),

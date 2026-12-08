@@ -111,7 +111,23 @@ CREATE TABLE IF NOT EXISTS manuscript_review_links (
     updated_at TEXT NOT NULL,
     UNIQUE (manuscript_id, kind)
 );
+CREATE TABLE IF NOT EXISTS review_completions (
+    artifact_id TEXT PRIMARY KEY,
+    manuscript_id TEXT NOT NULL REFERENCES manuscripts(id) ON DELETE CASCADE,
+    source_artifact_id TEXT,
+    file_id TEXT,
+    model TEXT NOT NULL,
+    language TEXT NOT NULL,
+    recommendation TEXT NOT NULL,
+    markdown TEXT NOT NULL,
+    completed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS review_completions_manuscript ON review_completions(manuscript_id);
 """
+
+
+class FinalReviewChanged(ValueError):
+    """The manuscript already has a different adopted review."""
 
 
 def _timestamp():
@@ -285,6 +301,7 @@ class Storage:
             SELECT m.*,
                 (SELECT COUNT(*) FROM files f WHERE f.manuscript_id = m.id) AS file_count,
                 (SELECT COUNT(*) FROM annotations a WHERE a.manuscript_id = m.id) AS annotation_count,
+                EXISTS (SELECT 1 FROM review_completions c WHERE c.manuscript_id = m.id) AS has_final_review,
                 (m.source = 'mail' OR EXISTS (
                     SELECT 1 FROM mail_receipts r WHERE r.manuscript_id = m.id
                 ) OR EXISTS (
@@ -305,6 +322,7 @@ class Storage:
             value = dict(row)
             value["metadata_sources"] = json.loads(value["metadata_sources"])
             value["awaiting_pdf"] = bool(value["awaiting_pdf"])
+            value["has_final_review"] = bool(value["has_final_review"])
             result.append(value)
         return result
 
@@ -318,17 +336,62 @@ class Storage:
                 SELECT id, kind, host FROM manuscript_review_links WHERE manuscript_id = ?
                 ORDER BY CASE kind WHEN 'submission' THEN 0 WHEN 'pdf' THEN 1 ELSE 2 END
             """, (manuscript_id,))]
+            completions = [dict(row) for row in connection.execute("""
+                SELECT artifact_id, source_artifact_id, completed_at, language, model, recommendation
+                FROM review_completions WHERE manuscript_id = ? ORDER BY rowid DESC
+            """, (manuscript_id,))]
         manuscript["metadata_sources"] = json.loads(manuscript["metadata_sources"])
         manuscript["files"] = files
         manuscript["annotations"] = annotations
         manuscript["file_count"] = len(files)
         manuscript["review_links"] = links
+        manuscript["final_review"] = completions[0] if completions else None
+        manuscript["final_review_history"] = completions
         manuscript["awaiting_pdf"] = bool(links or from_mail or manuscript["source"] == "mail") and all(
             file["kind"] != "pdf" for file in files
         )
         manuscript["annotation_count"] = len(annotations)
         manuscript["import_warnings"] = [f"{file['name']} · {message}" for file in files for message in file["error"].splitlines()]
         return manuscript
+
+    def complete_review(self, manuscript_id, source, markdown, previous_final_artifact_id):
+        source_id = source["id"] if source else None
+        recommendation = str(source["data"].get("recommendation") or "") if source else ""
+        with self._connect(write=True) as connection:
+            manuscript = self._manuscript(connection, manuscript_id)
+            stamp = _timestamp()
+            current = connection.execute("""
+                SELECT artifact_id, source_artifact_id, recommendation, markdown FROM review_completions
+                WHERE manuscript_id = ? ORDER BY rowid DESC LIMIT 1
+            """, (manuscript_id,)).fetchone()
+            same_review = current is not None and (
+                current["source_artifact_id"], current["markdown"], current["recommendation"]
+            ) == (source_id, markdown, recommendation)
+            if not same_review:
+                current_id = current["artifact_id"] if current else None
+                if current_id != previous_final_artifact_id:
+                    raise FinalReviewChanged("采用版本已变更。请刷新稿件后重新确认。")
+                connection.execute("""
+                    INSERT INTO review_completions (artifact_id, manuscript_id, source_artifact_id, file_id,
+                        model, language, recommendation, markdown, completed_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (uuid4().hex, manuscript_id, source_id, source["file_id"] if source else None,
+                      source["model"] if source else "", source["language"] if source else "",
+                      recommendation, markdown, stamp))
+            if not same_review or manuscript["status"] != "submitted":
+                connection.execute("UPDATE manuscripts SET status = 'submitted', updated_at = ? WHERE id = ?",
+                                   (stamp, manuscript_id))
+
+    def final_review_artifact(self, artifact_id):
+        with self._connect() as connection:
+            row = connection.execute("SELECT * FROM review_completions WHERE artifact_id = ?", (artifact_id,)).fetchone()
+        if row is None:
+            raise KeyError("找不到成果")
+        return {"id": row["artifact_id"], "manuscript_id": row["manuscript_id"], "file_id": row["file_id"],
+                "kind": "final_review", "model": row["model"], "language": row["language"],
+                "source_artifact_id": row["source_artifact_id"],
+                "created_at": row["completed_at"], "updated_at": row["completed_at"],
+                "data": {"markdown": row["markdown"], "recommendation": row["recommendation"]}}
 
     def _write_originals(self, connection, manuscript_id, items, written):
         skipped = 0

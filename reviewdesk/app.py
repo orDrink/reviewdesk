@@ -23,7 +23,7 @@ from .inbox import InboxChanged, PdfInbox
 from .mail_source import extract_review_links
 from .mail_subscription import MailSubscription
 from .state import WorkflowState
-from .storage import Storage
+from .storage import FinalReviewChanged, Storage
 from .storage_imports import pasted_notification
 
 
@@ -56,6 +56,12 @@ class ReportRequest(BaseModel):
 
 class ReportEdit(BaseModel):
     markdown: str = Field(min_length=1, max_length=1_000_000)
+
+
+class CompleteReviewRequest(BaseModel):
+    artifact_id: str | None = Field(default=None, min_length=1, max_length=100)
+    markdown: str | None = Field(default=None, max_length=1_000_000)
+    previous_final_artifact_id: str | None = Field(default=None, min_length=1, max_length=100)
 
 
 class ReportComposition(BaseModel):
@@ -137,6 +143,12 @@ class Desk:
     def detail(self, manuscript_id: str) -> dict:
         return {**self.library.get_manuscript(manuscript_id),
                 "artifacts": self.state.artifacts(manuscript_id), "jobs": self.state.jobs(manuscript_id)}
+
+    def artifact(self, artifact_id: str) -> dict:
+        try:
+            return self.state.artifact(artifact_id)
+        except KeyError:
+            return self.library.final_review_artifact(artifact_id)
 
     def review_context(self, artifact_id: str):
         artifact = self.state.artifact(artifact_id)
@@ -378,6 +390,10 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
     async def stale_inbox(_request, error):
         return JSONResponse({"detail": str(error)}, 409)
 
+    @app.exception_handler(FinalReviewChanged)
+    async def stale_review(_request, error):
+        return JSONResponse({"detail": str(error)}, 409)
+
     @app.exception_handler(KeyError)
     @app.exception_handler(FileNotFoundError)
     async def not_found(_request, error):
@@ -556,9 +572,20 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         report["markdown"] = workflow.render_review(report, record)
         return desk.state.add_artifact(manuscript_id, None, "review", form.language, report)
 
+    @app.post("/api/manuscripts/{manuscript_id}/complete-review")
+    def complete_review(manuscript_id: str, form: CompleteReviewRequest):
+        source = desk.state.artifact(form.artifact_id) if form.artifact_id else None
+        if source and (source["manuscript_id"] != manuscript_id or source["kind"] not in {"review", "report"}):
+            raise ValueError("请选择当前稿件的审稿意见版本。")
+        markdown = form.markdown if form.markdown is not None else (source["data"].get("markdown") if source else None)
+        if not isinstance(markdown, str) or not markdown.strip():
+            raise ValueError("请选择有内容的审稿意见版本，或粘贴最终审稿意见。")
+        desk.library.complete_review(manuscript_id, source, markdown, form.previous_final_artifact_id)
+        return desk.detail(manuscript_id)
+
     @app.get("/api/artifacts/{artifact_id}")
     def artifact(artifact_id: str):
-        return desk.state.artifact(artifact_id)
+        return desk.artifact(artifact_id)
 
     @app.get("/api/artifacts/{artifact_id}/candidates")
     def report_candidates(artifact_id: str):
@@ -592,10 +619,12 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
 
     @app.get("/api/artifacts/{artifact_id}/download")
     def download_artifact(artifact_id: str, format: Literal["md", "pdf", "docx"] = "md", include_editor: bool = False):
-        artifact = desk.state.artifact(artifact_id)
+        artifact = desk.artifact(artifact_id)
         record = desk.library.get_manuscript(artifact["manuscript_id"])
         markdown = exports.artifact_markdown(artifact, record, include_editor)
         suffix = "译文" if artifact["kind"] == "translation" else ("内部审稿意见" if include_editor else "审稿意见")
+        if artifact["kind"] == "final_review":
+            suffix = "最终" + suffix
         filename = f"{str(record.get('manuscript_number') or record['title'])[:75]}-{suffix}.{format}"
         if format == "pdf":
             data, mime = exports.as_pdf(markdown, suffix), "application/pdf"

@@ -260,6 +260,25 @@ body[data-route="manuscript"] .workspace-ribbon {
 .main[data-route="manuscript"] .report-editor > details > summary { color: var(--inner-blue); padding-inline: var(--inner-inset); }
 .main[data-route="manuscript"] .report-area { font-family: var(--editorial-mono, Consolas, monospace); }
 
+.final-review-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.final-review-title h3 { margin: 0; }
+.final-review-title + .hint { margin-block: 6px 14px; }
+.final-review-text {
+  padding: 12px 14px;
+  border: 1px solid var(--inner-rule);
+  border-radius: 3px;
+  background: var(--inner-tint);
+  font: .94rem/1.65 var(--editorial-mono, Consolas, monospace);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+#complete-review-preview .final-review-text { max-height: 36vh; overflow-y: auto; }
+
 .dialog {
   width: min(640px, calc(100% - 24px));
   border: 1px solid #aebcd2;

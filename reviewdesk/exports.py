@@ -56,7 +56,7 @@ def content_disposition(filename: str, inline: bool = False) -> str:
 
 def artifact_markdown(artifact: dict, manuscript: dict, include_editor: bool) -> str:
     data = artifact["data"]
-    if artifact["kind"] == "review":
+    if artifact["kind"] in {"review", "report", "final_review"}:
         markdown = data.get("markdown", "")
         return markdown if include_editor else author_markdown(markdown)
     title = " ".join(manuscript["title"].split())

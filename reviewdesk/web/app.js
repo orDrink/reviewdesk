@@ -32,6 +32,7 @@ const navigation = [
   ["settings", "模型与设置", "settings"],
 ];
 const statusNames = {inbox: "待审稿", reviewing: "审稿中", submitted: "已提交", archived: "已归档"};
+const completedStatusGroup = "已完成／已提交";
 const severityNames = {major: "主要问题", minor: "次要问题", info: "建议", note: "笔记", critical: "严重问题"};
 const modeNames = {full: "翻译与审稿", review: "审稿", translate: "翻译"};
 const kindNames = {pdf: "PDF", docx: "Word", eml: "邮件", html: "网页", text: "文本", supplement: "补充材料", attachment: "附件", zip: "压缩包"};
@@ -149,19 +150,20 @@ function dueLabel(value, open = true) {
   return `<time datetime="${date}">${date}</time>`;
 }
 
-function statusLabel(status) {
+function statusLabel(status, hasFinalReview = false) {
   const type = status === "reviewing" ? "active" : status === "submitted" ? "done" : "";
-  return `<span class="status ${type}">${html(statusNames[status] || status || "待审稿")}</span>`;
+  const label = status === "submitted" && hasFinalReview ? "已完成审稿" : statusNames[status] || status || "待审稿";
+  return `<span class="status ${type}">${html(label)}</span>`;
 }
 
 function awaitingPdfLabel(item) {
   return item.awaiting_pdf ? '<span class="status due">待补 PDF</span>' : "";
 }
 
-function formatDateTime(value) {
+function formatDateTime(value, includeYear = false) {
   if (!value) return "";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? String(value) : new Intl.DateTimeFormat("zh-CN", {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false}).format(date);
+  return Number.isNaN(date.getTime()) ? String(value) : new Intl.DateTimeFormat("zh-CN", {year: includeYear ? "numeric" : undefined, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false}).format(date);
 }
 
 function authorText(value) {
@@ -232,7 +234,7 @@ function libraryTable(items, compact = false) {
   if (!items.length) {
     return state.manuscripts.length && !compact ? empty("没有符合条件的稿件", "可修改搜索词或筛选条件。", "search") : empty(compact ? "没有待审稿件" : "稿件库为空", "导入 PDF 或审稿邀请，以及相关的补充材料。", "file", button("导入材料", "import", "plus"));
   }
-  return `<div class="table-wrap"><table class="library-table"><thead><tr><th scope="col">稿件</th>${compact ? "" : '<th scope="col">期刊</th>'}<th scope="col">截止日期</th><th scope="col">状态</th></tr></thead><tbody>${items.map(item => `<tr><td><a class="library-title" href="${manuscriptURL(item.id)}"><span class="file-chip">${icon("file", 17)}</span><span>${html(item.title || "未命名稿件")}${item.manuscript_number || compact && item.journal ? `<small class="table-subtitle">${html(item.manuscript_number || item.journal)}</small>` : ""}</span></a></td>${compact ? "" : `<td>${html(item.journal || "未设置")}</td>`}<td>${dueLabel(item.due_date, isOpen(item))}</td><td><div class="record-status">${statusLabel(item.status)}${awaitingPdfLabel(item)}</div></td></tr>`).join("")}</tbody></table></div>`;
+  return `<div class="table-wrap"><table class="library-table"><thead><tr><th scope="col">稿件</th>${compact ? "" : '<th scope="col">期刊</th>'}<th scope="col">截止日期</th><th scope="col">状态</th></tr></thead><tbody>${items.map(item => `<tr><td><a class="library-title" href="${manuscriptURL(item.id)}"><span class="file-chip">${icon("file", 17)}</span><span>${html(item.title || "未命名稿件")}${item.manuscript_number || compact && item.journal ? `<small class="table-subtitle">${html(item.manuscript_number || item.journal)}</small>` : ""}</span></a></td>${compact ? "" : `<td>${html(item.journal || "未设置")}</td>`}<td>${dueLabel(item.due_date, isOpen(item))}</td><td><div class="record-status">${statusLabel(item.status, item.has_final_review)}${awaitingPdfLabel(item)}</div></td></tr>`).join("")}</tbody></table></div>`;
 }
 
 function overview() {
@@ -246,7 +248,7 @@ function overview() {
     ["全部稿件", items.length, "library"],
     ["待处理", active.length, "library?filter=open"],
     ["七天内到期或逾期", urgent.length, "deadlines"],
-    ["已提交", items.filter(item => item.status === "submitted").length, "library?filter=submitted"],
+    [completedStatusGroup, items.filter(item => item.status === "submitted").length, "library?filter=submitted"],
   ];
   return `<section class="home-intro" aria-labelledby="home-title">
     <div class="home-intro-copy"><div class="home-date"><time datetime="${date}">${date.replaceAll("-", ".")}</time><span>${html(weekday)}</span></div>
@@ -270,7 +272,7 @@ function filteredManuscripts() {
 }
 
 function library() {
-  return `${heading("稿件库", "搜索、筛选并打开已导入的审稿材料。")}<section class="panel"><header class="panel-header"><div class="filters"><label class="field search-field">${icon("search", 17)}<input id="library-search" type="search" aria-label="搜索稿件" placeholder="标题、期刊、稿件编号或 DOI" value="${html(state.search)}"></label><select id="library-filter" aria-label="按状态筛选">${options({all: "全部状态", open: "待处理", awaiting_pdf: "待补 PDF", ...statusNames}, state.filter)}</select><select id="library-sort" aria-label="稿件排序">${options({due: "按截止日期", recent: "按最近更新", title: "按稿件标题"}, state.sort)}</select></div></header><div id="library-results">${libraryTable(filteredManuscripts())}</div></section>`;
+  return `${heading("稿件库", "搜索、筛选并打开已导入的审稿材料。")}<section class="panel"><header class="panel-header"><div class="filters"><label class="field search-field">${icon("search", 17)}<input id="library-search" type="search" aria-label="搜索稿件" placeholder="标题、期刊、稿件编号或 DOI" value="${html(state.search)}"></label><select id="library-filter" aria-label="按状态筛选">${options({all: "全部状态", open: "待处理", awaiting_pdf: "待补 PDF", ...statusNames, submitted: completedStatusGroup}, state.filter)}</select><select id="library-sort" aria-label="稿件排序">${options({due: "按截止日期", recent: "按最近更新", title: "按稿件标题"}, state.sort)}</select></div></header><div id="library-results">${libraryTable(filteredManuscripts())}</div></section>`;
 }
 
 function deadlines() {
@@ -605,9 +607,23 @@ function artifactsOf(kind) {
   return (state.manuscript?.artifacts || []).filter(artifact => artifact.kind === kind || kind === "review" && artifact.kind === "report");
 }
 
+function reviewVersions() {
+  const current = state.manuscript?.final_review;
+  const history = state.manuscript?.final_review_history || (current ? [current] : []);
+  return [...history.map(entry => ({...entry, id: entry.artifact_id, kind: "final_review"})), ...artifactsOf("review")];
+}
+
+function artifactVersionName(item) {
+  if (item.kind === "final_review") {
+    const status = state.manuscript.final_review?.artifact_id === item.id ? "最终采用" : "历史定稿";
+    return [status, formatDateTime(item.completed_at, true), item.language].filter(Boolean).join(" · ");
+  }
+  return [formatDateTime(item.created_at), item.model || "手工模板", item.language].filter(Boolean).join(" · ");
+}
+
 function artifactSelector(list, label) {
   if (!list.length) return "";
-  return `<select id="artifact-select" class="artifact-select" aria-label="${label}">${list.map(item => option(item.id, [formatDateTime(item.created_at), item.model || "手工模板", item.language].filter(Boolean).join(" · ") || "已生成版本", state.artifactId)).join("")}</select>`;
+  return `<select id="artifact-select" class="artifact-select" aria-label="${label}">${list.map(item => option(item.id, artifactVersionName(item), state.artifactId)).join("")}</select>`;
 }
 
 function artifactExports(id, formats, includeEditor = false) {
@@ -659,13 +675,28 @@ function reviewEvidence(artifact) {
 }
 
 function reportPane() {
-  const versions = artifactsOf("review");
+  const versions = reviewVersions();
   const artifact = state.artifact;
-  const controls = `<div class="actions">${button("从模板生成", "create-report", "plus")}${button("运行 AI 审稿", "start-review", "spark", versions.length ? "" : "primary")}</div>`;
+  const controls = `<div class="actions">${button("从模板生成", "create-report", "plus")}${button("运行 AI 审稿", "start-review", "spark")}${button(state.manuscript.final_review ? "记录新定稿" : "完成审稿", "complete-review", "check", "primary")}</div>`;
   if (!versions.length) return `<section class="panel"><div class="empty"><div class="empty-icon">${icon("message", 26)}</div><h3>暂无审稿意见</h3><p>从固定模板起草，也可由 AI 汇总问题，再人工修订。</p><div class="actions centered">${controls}</div></div></section>`;
   if (!artifact || String(artifact.id) !== String(state.artifactId)) return `<section class="panel"><div class="panel-body loading">正在读取审稿意见…</div></section>`;
+  const heading = `<header class="panel-header"><div class="actions"><h2>审稿意见</h2>${artifactSelector(versions, "选择审稿意见版本")}</div>${controls}</header>`;
+  if (artifact.kind === "final_review") return `<section class="panel">${heading}${finalReviewPane(artifact, versions.find(item => item.id === artifact.id))}</section>`;
   const session = reviewSessions.get(artifact.id);
-  return `<div class="report-workbench"><section class="panel"><header class="panel-header"><div class="actions"><h2>审稿意见</h2>${artifactSelector(versions, "选择审稿意见版本")}</div>${controls}</header><div class="panel-body report-overview">${reviewEvidence(artifact)}${session?.error ? `<div class="notice error report-session-error">${html(session.error)} ${button("重试读取候选", "review-candidates-retry", "retry")}</div>` : ""}</div></section>${session?.data ? reviewWorkbench(session) : ""}${reportEditor(artifact, !session?.data?.issues?.length)}</div>`;
+  return `<div class="report-workbench"><section class="panel">${heading}<div class="panel-body report-overview">${reviewEvidence(artifact)}${session?.error ? `<div class="notice error report-session-error">${html(session.error)} ${button("重试读取候选", "review-candidates-retry", "retry")}</div>` : ""}</div></section>${session?.data ? reviewWorkbench(session) : ""}${reportEditor(artifact, !session?.data?.issues?.length)}</div>`;
+}
+
+function finalReviewPane(artifact, record) {
+  const current = artifact.id === state.manuscript.final_review?.artifact_id;
+  const stamp = record?.completed_at || artifact.created_at;
+  const recommendation = reportDecisions[record?.recommendation || artifact.data?.recommendation];
+  return `<section class="panel-body final-review" aria-labelledby="final-review-title">
+    <div class="final-review-title"><h3 id="final-review-title">${current ? "最终采用的审稿意见" : "历史定稿"}</h3><span class="status done">只读</span></div>
+    <p class="hint">完成记录 <time datetime="${html(stamp)}">${html(formatDateTime(stamp, true))}</time>${recommendation ? ` · 源版本建议 ${html(recommendation)}` : ""}</p>
+    <pre class="final-review-text">${html(artifact.data?.markdown || artifact.markdown || "")}</pre>
+    <div class="actions spaced">${artifactExports(artifact.id, ["md", "docx", "pdf"])}</div>
+    <details class="spaced"><summary class="small">含编辑保密意见 · 私下使用</summary><div class="actions spaced">${artifactExports(artifact.id, ["md", "docx", "pdf"], true)}</div></details>
+  </section>`;
 }
 
 function reportEditor(artifact, openByDefault) {
@@ -745,7 +776,9 @@ function manuscriptPage() {
   const tabs = [["pdf", "PDF 与批注"], ["materials", "材料与文献信息"], ["translation", "翻译"], ["report", "审稿意见"]];
   const content = state.tab === "materials" ? materialsPane() : state.tab === "translation" ? translationPane() : state.tab === "report" ? reportPane() : readerPane();
   const mainAction = item.awaiting_pdf ? button("补传 PDF", "add-files", "upload", "primary") : button("自动化处理", "start-full", "spark", "primary");
-  return `<section class="page-heading detail-heading"><div><h1>${html(item.title || "未命名稿件")}</h1><div class="detail-meta">${item.journal ? `<span>${html(item.journal)}</span>` : ""}${item.manuscript_number ? `<span>${html(item.manuscript_number)}</span>` : ""}${statusLabel(item.status)}${awaitingPdfLabel(item)}<span>${icon("calendar", 16)} ${dueLabel(item.due_date, isOpen(item))}</span></div></div><div class="actions">${button("编辑信息", "edit-metadata", "edit")}${mainAction}</div></section><div id="job-banner">${jobsMarkup()}</div><nav class="tabs" aria-label="稿件工作区">${tabs.map(([key, name]) => `<a href="${manuscriptURL(item.id, key)}" class="tab"${state.tab === key ? ' aria-current="page"' : ""}>${name}</a>`).join("")}</nav><div id="manuscript-pane">${content}</div>`;
+  const completion = state.tab === "report" ? "" : item.final_review ? button("查看定稿", "view-final-review", "check") : button("完成审稿", "complete-review", "check");
+  const status = statusLabel(item.status, Boolean(item.final_review));
+  return `<section class="page-heading detail-heading"><div><h1>${html(item.title || "未命名稿件")}</h1><div class="detail-meta">${item.journal ? `<span>${html(item.journal)}</span>` : ""}${item.manuscript_number ? `<span>${html(item.manuscript_number)}</span>` : ""}${status}${awaitingPdfLabel(item)}<span>${icon("calendar", 16)} ${dueLabel(item.due_date, isOpen(item))}</span></div></div><div class="actions">${button("编辑信息", "edit-metadata", "edit")}${completion}${mainAction}</div></section><div id="job-banner">${jobsMarkup()}</div><nav class="tabs" aria-label="稿件工作区">${tabs.map(([key, name]) => `<a href="${manuscriptURL(item.id, key)}" class="tab"${state.tab === key ? ' aria-current="page"' : ""}>${name}</a>`).join("")}</nav><div id="manuscript-pane">${content}</div>`;
 }
 
 function displayError(error) {
@@ -789,7 +822,7 @@ function setManuscript(data) {
 
 async function loadArtifact(preferredId = "") {
   if (!state.manuscript || !["report", "translation"].includes(state.tab)) return;
-  const versions = artifactsOf(state.tab === "report" ? "review" : "translation");
+  const versions = state.tab === "report" ? reviewVersions() : artifactsOf("translation");
   const preferred = versions.find(item => String(item.id) === String(preferredId || state.artifactId));
   const id = preferred?.id ?? versions[0]?.id;
   if (id === undefined) {
@@ -803,7 +836,7 @@ async function loadArtifact(preferredId = "") {
   const data = String(state.artifact?.id) === String(id) ? state.artifact : await api(artifactAPI(id));
   if (tab === state.tab && manuscriptId === state.manuscript?.id && id === state.artifactId) {
     state.artifact = data;
-    if (tab === "report") await loadReviewCandidates(data.id);
+    if (tab === "report" && data.kind !== "final_review") await loadReviewCandidates(data.id);
   }
 }
 
@@ -1441,6 +1474,95 @@ function createReportModal() {
   }));
 }
 
+async function completeReviewModal() {
+  const manuscript = state.manuscript;
+  const previousId = manuscript.final_review?.artifact_id;
+  const drafts = artifactsOf("review");
+  const selectedId = drafts.find(item => item.id === state.artifactId)?.id || drafts[0]?.id || "";
+  const title = previousId ? "记录新定稿" : "完成审稿";
+  const source = drafts.length ? `<label class="form-field spaced">采用的审稿意见<select name="artifact_id">${drafts.map(item => option(item.id, artifactVersionName(item), selectedId)).join("")}${option("", "手动填写最终意见", selectedId)}</select></label>` : "";
+  modal(title, `<form id="complete-review-form">
+    <p class="hint">在本机记录完成时间和采用的正文。期刊系统中的提交由你操作。${previousId ? " 本次定稿将成为当前采用的版本。" : ""}</p>
+    ${source}
+    <label class="form-field spaced" id="complete-review-manual">最终审稿意见<textarea name="markdown" rows="8" maxlength="1000000" placeholder="粘贴提交给期刊的最终意见，支持 Markdown。" spellcheck="false"></textarea></label>
+    <div class="spaced" id="complete-review-preview" hidden><p class="hint" id="complete-review-preview-status" role="status"></p><pre class="final-review-text"></pre></div>
+    ${submitRow(previousId ? "保存为当前定稿" : "确认完成审稿")}
+  </form>`);
+  const form = dialog.querySelector("#complete-review-form");
+  const select = form.elements.artifact_id;
+  const manual = form.querySelector("#complete-review-manual");
+  const preview = form.querySelector("#complete-review-preview");
+  const previewStatus = preview.querySelector("[role=status]");
+  const previewText = preview.querySelector("pre");
+  const submit = form.querySelector('button[type="submit"]');
+  const endpoint = `${manuscriptAPI()}/complete-review`;
+  const ticket = routeTicket;
+  let previewRequest = 0;
+  let chosen = null;
+
+  async function showChosenVersion() {
+    const request = ++previewRequest;
+    const id = select?.value || "";
+    chosen = null;
+    manual.hidden = Boolean(id);
+    form.elements.markdown.required = !id;
+    preview.hidden = !id;
+    submit.disabled = Boolean(id);
+    if (!id) return;
+    previewStatus.textContent = "正在读取所选版本…";
+    previewText.hidden = true;
+    try {
+      const artifact = state.artifact?.id === id ? state.artifact : await api(artifactAPI(id));
+      if (!form.isConnected || request !== previewRequest) return;
+      const savedMarkdown = artifact.data?.markdown || artifact.markdown || "";
+      const markdown = state.drafts.get(id) ?? savedMarkdown;
+      chosen = {id, markdown};
+      previewStatus.textContent = markdown.trim() ? (markdown !== savedMarkdown ? "预览 · 含当前编辑框里的未保存修订" : "所选版本预览") : "所选版本没有正文，请选择其他版本或手动填写。";
+      previewText.textContent = markdown;
+      previewText.hidden = !markdown.trim();
+      submit.disabled = !markdown.trim();
+    } catch (error) {
+      if (form.isConnected && request === previewRequest) previewStatus.textContent = error.message;
+    }
+  }
+
+  select?.addEventListener("change", showChosenVersion);
+  form.addEventListener("submit", event => handleForm(event, async () => {
+    const body = {};
+    if (select?.value) {
+      if (!chosen || chosen.id !== select.value || !chosen.markdown.trim()) throw new Error("请选择有正文的审稿意见版本。");
+      body.artifact_id = chosen.id;
+      body.markdown = chosen.markdown;
+    } else {
+      const markdown = form.elements.markdown.value;
+      if (!markdown.trim()) throw new Error("请填写最终审稿意见。");
+      body.markdown = markdown;
+    }
+    if (previousId) body.previous_final_artifact_id = previousId;
+    const completed = await api(endpoint, {method: "POST", body});
+    if (form.isConnected) dialog.close();
+    if (ticket !== routeTicket || state.manuscript?.id !== manuscript.id) return;
+    setManuscript(completed);
+    await viewFinalReview();
+    toastMessage(previousId ? "已记录新的最终审稿意见。" : "审稿已完成，最终意见已保存。");
+  }));
+  await showChosenVersion();
+}
+
+async function viewFinalReview() {
+  const item = state.manuscript;
+  const id = item?.final_review?.artifact_id;
+  if (!id) return;
+  state.artifactId = id;
+  if (state.tab !== "report") {
+    location.hash = manuscriptURL(item.id, "report");
+    return;
+  }
+  const ticket = routeTicket;
+  await loadArtifact(id);
+  if (ticket === routeTicket) renderMain();
+}
+
 async function testProvider() {
   const config = await api("/api/settings");
   const run = async allow => {
@@ -1481,6 +1603,8 @@ const actionHandlers = {
   "start-translate-full": async () => { state.settings = await api("/api/settings"); workflowModal("translate", "full"); },
   "start-review": async () => { state.settings = await api("/api/settings"); workflowModal("review"); },
   "create-report": createReportModal,
+  "complete-review": completeReviewModal,
+  "view-final-review": viewFinalReview,
   "review-candidates-retry": async () => { if (state.artifact) { await loadReviewCandidates(state.artifact.id); renderPane(); } },
   "review-reset-selection": () => resetReviewSelection(true),
   "review-clear-selection": () => resetReviewSelection(false),

@@ -176,6 +176,7 @@ class MailSubscription:
                         return
                 counts["last_downloaded"] += self._download(generation, manuscript_id, url, settings["download_hosts"])
             counts["has_more"] = scan.has_more
+            error = scan.error
         except (MailSourceError, ValueError) as exc:
             error = str(exc)
         except Exception:

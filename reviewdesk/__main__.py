@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import sqlite3
 import time
 import webbrowser
 from contextlib import contextmanager
@@ -12,6 +13,7 @@ from urllib.request import ProxyHandler, build_opener
 import uvicorn
 
 from .app import create_app
+from .backup import BackupError, create_backup, restore_backup, verify_backup
 
 
 @contextmanager
@@ -42,13 +44,46 @@ def open_when_ready(url: str):
             time.sleep(0.2)
 
 
+def backup_command(args):
+    if args.verify_backup:
+        count = verify_backup(args.verify_backup)
+        print(f"备份校验通过，包含 {count} 份原始附件。")
+    elif args.restore:
+        count = restore_backup(args.restore, args.data_dir)
+        print(f"已恢复到 {args.data_dir}，包含 {count} 份原始附件。")
+    else:
+        if not args.data_dir.is_dir():
+            raise BackupError("找不到数据目录，请检查 --data-dir。")
+        with workspace_lock(args.data_dir / ".running.lock"):
+            count = create_backup(args.data_dir, args.backup)
+        print(f"备份已保存到 {args.backup}，包含 {count} 份原始附件。")
+
+
 def main():
     parser = argparse.ArgumentParser(description="ReviewDesk 审稿台")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--data-dir", type=Path,
                         default=Path(os.environ.get("REVIEWDESK_DATA_DIR") or Path(__file__).resolve().parent.parent / "data"))
     parser.add_argument("--open", action="store_true", help="启动后打开默认浏览器")
+    backups = parser.add_mutually_exclusive_group()
+    backups.add_argument("--backup", type=Path, metavar="ZIP", help="关闭审稿台后，将数据目录备份为 ZIP")
+    backups.add_argument("--verify-backup", type=Path, metavar="ZIP", help="核对备份中的文件和校验值")
+    backups.add_argument("--restore", type=Path, metavar="ZIP", help="将备份恢复到 --data-dir 指定的新目录")
     args = parser.parse_args()
+    if args.backup or args.verify_backup or args.restore:
+        try:
+            backup_command(args)
+        except BackupError as error:
+            parser.exit(1, f"{error}\n")
+        except FileExistsError:
+            parser.exit(1, "备份文件已存在，请换一个文件名。\n")
+        except FileNotFoundError:
+            parser.exit(1, "找不到备份文件或目标文件夹，请检查路径。\n")
+        except (sqlite3.Error, OSError) as error:
+            if isinstance(error, BlockingIOError) or getattr(error, "winerror", None) == 33:
+                parser.exit(1, "请先关闭正在使用该数据目录的 ReviewDesk，再执行备份。\n")
+            parser.exit(1, "备份或恢复失败，请检查目录权限、磁盘空间和数据库。\n")
+        return
     if not 1 <= args.port <= 65535:
         parser.error("端口必须在 1 到 65535 之间。")
     url = f"http://127.0.0.1:{args.port}/"

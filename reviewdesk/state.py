@@ -130,13 +130,16 @@ class WorkflowState:
              stamp, stamp, json.dumps(data, ensure_ascii=False)))
         return artifact_id
 
-    def finish_job(self, job: dict, outputs: list[tuple[str, str, dict]], message: str):
+    def finish_job(self, job: dict, outputs: list[tuple[str, str, dict]], message: str) -> bool:
         with self.connect() as db:
+            completed = db.execute("""UPDATE jobs SET state = 'completed', progress = 1, message = ?, updated_at = ?
+                WHERE id = ? AND state IN ('queued', 'running')""", (message, now(), job["id"]))
+            if completed.rowcount != 1:
+                return False
             for kind, language, data in outputs:
                 self._insert_artifact(db, job["manuscript_id"], job["file_id"], job["id"],
                                       kind, job["model"], language, data)
-            db.execute("""UPDATE jobs SET state = 'completed', progress = 1, message = ?, updated_at = ?
-                           WHERE id = ?""", (message, now(), job["id"]))
+            return True
 
     def add_artifact(self, manuscript_id: str, file_id: str | None, kind: str, language: str, data: dict, model: str = ""):
         with self.connect() as db:

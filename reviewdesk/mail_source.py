@@ -110,6 +110,7 @@ class MailScan:
     uidvalidity: str
     messages: list[MailItem]
     has_more: bool
+    error: str = ""
 
 
 def _text(value, length, label):
@@ -630,5 +631,10 @@ class MailSource:
         for uid in uids[:BATCH_SIZE]:
             if messages and monotonic() - started >= SCAN_SECONDS:
                 break
-            messages.append(self._read(uid))
+            try:
+                messages.append(self._read(uid))
+            except MailSourceError as error:
+                if not messages:
+                    raise
+                return MailScan(self.uidvalidity, messages, True, str(error))
         return MailScan(self.uidvalidity, messages, len(messages) < len(uids))

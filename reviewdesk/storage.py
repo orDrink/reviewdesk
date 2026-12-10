@@ -15,29 +15,35 @@ from uuid import uuid4
 
 import pymupdf as fitz
 
-from .mail_source import validate_review_link
-from .storage_imports import PASTED_NOTIFICATION_NAME, collect_uploads
+from .mail_source import extract_review_links, validate_review_link
+from .storage_imports import PASTED_NOTIFICATION_NAME, collect_uploads, pdf_front_matter
 
 
 STATUSES = {"inbox", "reviewing", "submitted", "archived"}
+MAX_PDF_RENDER_WIDTH = 4096
+MAX_PDF_RENDER_HEIGHT = 4608
+MAX_PDF_RENDER_PIXELS = 12_000_000
 DATE_FIELDS = {"due_date": "截止日期", "reply_due_date": "邀请回复截止日期"}
 FIELD_LIMITS = {
     "title": 500,
     "journal": 250,
     "manuscript_number": 100,
     "authors": 2000,
+    "affiliations": 8000,
     "doi": 300,
     "due_date": 10,
     "reply_due_date": 10,
     "date_requirements": 2_000,
     "status": 20,
     "abstract": 30_000,
+    "keywords": 2000,
     "notes": 100_000,
     "tags": 2_000,
 }
+FRONT_METADATA_FIELDS = {"authors", "affiliations", "abstract", "keywords"}
 AGENT_METADATA_FIELDS = {
-    "title", "journal", "manuscript_number", "authors", "doi", "due_date",
-    "reply_due_date", "date_requirements",
+    "title", "journal", "manuscript_number", "due_date", "reply_due_date", "date_requirements",
+    *FRONT_METADATA_FIELDS,
 }
 
 SCHEMA = """
@@ -47,6 +53,7 @@ CREATE TABLE IF NOT EXISTS manuscripts (
     journal TEXT NOT NULL DEFAULT '',
     manuscript_number TEXT NOT NULL DEFAULT '',
     authors TEXT NOT NULL DEFAULT '',
+    affiliations TEXT NOT NULL DEFAULT '',
     doi TEXT NOT NULL DEFAULT '',
     due_date TEXT NOT NULL DEFAULT '',
     reply_due_date TEXT NOT NULL DEFAULT '',
@@ -54,6 +61,7 @@ CREATE TABLE IF NOT EXISTS manuscripts (
     status TEXT NOT NULL DEFAULT 'inbox',
     source TEXT NOT NULL DEFAULT 'manual',
     abstract TEXT NOT NULL DEFAULT '',
+    keywords TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
     tags TEXT NOT NULL DEFAULT '',
     metadata_sources TEXT NOT NULL DEFAULT '{}',
@@ -144,8 +152,8 @@ def _fields(values):
         if key not in values:
             continue
         value = values[key]
-        if key in {"authors", "tags"} and isinstance(value, (list, tuple)):
-            value = "; ".join(str(item) for item in value)
+        if key in {"authors", "affiliations", "keywords", "tags"} and isinstance(value, (list, tuple)):
+            value = ("\n" if key == "affiliations" else "; ").join(str(item) for item in value)
         if key in DATE_FIELDS and isinstance(value, date):
             value = value.isoformat()
         value = str(value if value is not None else "").strip().replace("\x00", "")
@@ -171,8 +179,9 @@ def _agent_fields(values):
     for key, value in values.items():
         if key not in AGENT_METADATA_FIELDS:
             continue
-        authors = key == "authors" and isinstance(value, (list, tuple)) and all(isinstance(item, str) for item in value)
-        if not (isinstance(value, str) or authors or (key in DATE_FIELDS and isinstance(value, date))):
+        items = (key in {"authors", "affiliations", "keywords"} and isinstance(value, (list, tuple))
+                 and all(isinstance(item, str) for item in value))
+        if not (isinstance(value, str) or items or (key in DATE_FIELDS and isinstance(value, date))):
             continue
         try:
             fields.update(_fields({key: value}))
@@ -194,6 +203,10 @@ def _automatic_metadata(files, agent_metadata=None):
                 sources[key] = source
 
     for item in ordered:
+        if item.kind == "pdf":
+            front = {key: value for key, value in item.metadata.items() if key in FRONT_METADATA_FIELDS}
+            fill(front, "PDF 前置页 · " + item.name)
+    for item in ordered:
         if item.kind == "invitation":
             fill(item.metadata, item.name)
     fill(_agent_fields(agent_metadata), f"AI 识别 · {PASTED_NOTIFICATION_NAME}")
@@ -212,6 +225,15 @@ def _annotation_dict(row):
     value = dict(row)
     value["rects"] = json.loads(value["rects"])
     return value
+
+
+def _import_review_links(items, supplied):
+    links = {link["kind"]: link for link in supplied}
+    for item in items:
+        for content, subtype in item.notice_bodies:
+            for link in extract_review_links(content, subtype=subtype):
+                links.setdefault(link["kind"], link)
+    return links.values()
 
 
 def _rectangles(values):
@@ -263,13 +285,20 @@ class Storage:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript(SCHEMA)
             connection.execute("BEGIN IMMEDIATE")
-            for table, fields in (("manuscripts", ("reply_due_date", "date_requirements", "source")),
+            for table, fields in (("manuscripts", ("reply_due_date", "date_requirements", "source", "affiliations", "keywords")),
                                   ("annotations", ("comment_zh", "comment_en"))):
                 columns = {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
                 for name in fields:
                     if name not in columns:
                         default = "manual" if name == "source" else ""
                         connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} TEXT NOT NULL DEFAULT '{default}'")
+            # Older imports counted encrypted pages before checking the password.
+            connection.execute("""
+                UPDATE files SET page_count = 0
+                WHERE kind = 'pdf' AND page_count > 0 AND NOT EXISTS (
+                    SELECT 1 FROM pages WHERE file_id = files.id
+                )
+            """)
 
     @contextmanager
     def _connect(self, *, write=False):
@@ -306,13 +335,16 @@ class Storage:
                     SELECT 1 FROM mail_receipts r WHERE r.manuscript_id = m.id
                 ) OR EXISTS (
                     SELECT 1 FROM manuscript_review_links l WHERE l.manuscript_id = m.id
+                ) OR EXISTS (
+                    SELECT 1 FROM files f WHERE f.manuscript_id = m.id AND f.kind = 'invitation'
                 )) AND NOT EXISTS (
-                    SELECT 1 FROM files f WHERE f.manuscript_id = m.id AND f.kind = 'pdf'
+                    SELECT 1 FROM files f WHERE f.manuscript_id = m.id AND f.kind = 'pdf' AND f.page_count > 0
                 ) AS awaiting_pdf
             FROM manuscripts m
             WHERE (? = '' OR m.status = ?)
                 AND (? = '' OR instr(lower(m.title || ' ' || m.journal || ' ' || m.manuscript_number
-                     || ' ' || m.authors || ' ' || m.doi || ' ' || m.tags), lower(?)) > 0)
+                     || ' ' || m.authors || ' ' || m.affiliations || ' ' || m.keywords
+                     || ' ' || m.doi || ' ' || m.tags), lower(?)) > 0)
             ORDER BY m.updated_at DESC, m.rowid DESC
         """
         with self._connect() as connection:
@@ -328,6 +360,7 @@ class Storage:
 
     def get_manuscript(self, manuscript_id):
         with self._connect() as connection:
+            connection.execute("BEGIN")
             manuscript = self._manuscript(connection, manuscript_id)
             files = [dict(row) for row in connection.execute("SELECT * FROM files WHERE manuscript_id = ? ORDER BY rowid", (manuscript_id,))]
             annotations = [_annotation_dict(row) for row in connection.execute("SELECT * FROM annotations WHERE manuscript_id = ? ORDER BY page, rowid", (manuscript_id,))]
@@ -347,8 +380,11 @@ class Storage:
         manuscript["review_links"] = links
         manuscript["final_review"] = completions[0] if completions else None
         manuscript["final_review_history"] = completions
-        manuscript["awaiting_pdf"] = bool(links or from_mail or manuscript["source"] == "mail") and all(
-            file["kind"] != "pdf" for file in files
+        has_notice = bool(links) or from_mail or manuscript["source"] == "mail" or any(
+            file["kind"] == "invitation" for file in files
+        )
+        manuscript["awaiting_pdf"] = has_notice and not any(
+            file["kind"] == "pdf" and file["page_count"] > 0 for file in files
         )
         manuscript["annotation_count"] = len(annotations)
         manuscript["import_warnings"] = [f"{file['name']} · {message}" for file in files for message in file["error"].splitlines()]
@@ -446,6 +482,7 @@ class Storage:
     def create_manuscript(self, fields=None, uploads=(), agent_metadata=None, review_links=()):
         manual = _fields(fields or {})
         items = collect_uploads(uploads)
+        review_links = _import_review_links(items, review_links)
         updates, sources = _automatic_metadata(items, agent_metadata)
         for key, value in manual.items():
             if value:
@@ -533,9 +570,30 @@ class Storage:
         with self._connect() as connection:
             return bool(connection.execute("""
                 SELECT 1 FROM manuscripts m WHERE m.id = ? AND NOT EXISTS (
-                    SELECT 1 FROM files f WHERE f.manuscript_id = m.id AND f.kind = 'pdf'
+                    SELECT 1 FROM files f WHERE f.manuscript_id = m.id AND f.kind = 'pdf' AND f.page_count > 0
                 )
             """, (manuscript_id,)).fetchone())
+
+    def extract_manuscript_front_matter(self, manuscript_id, file_id=None):
+        with self._connect() as connection:
+            self._manuscript(connection, manuscript_id)
+            if file_id:
+                file = self._file(connection, file_id)
+                if file["manuscript_id"] != manuscript_id:
+                    raise KeyError("该 PDF 不属于当前稿件。")
+            else:
+                row = connection.execute("""
+                    SELECT * FROM files WHERE manuscript_id = ? AND kind = 'pdf' AND page_count > 0
+                    ORDER BY rowid LIMIT 1
+                """, (manuscript_id,)).fetchone()
+                file = dict(row) if row else None
+        if not file or file["kind"] != "pdf":
+            raise ValueError("请先添加带可提取文字的稿件 PDF。")
+        with self._pdf(file["id"]) as document:
+            found = pdf_front_matter(document)
+        fields = _agent_fields({key: value for key, value in found.items() if key in FRONT_METADATA_FIELDS})
+        sources = dict.fromkeys(fields, "PDF 前置页 · " + file["name"])
+        return {"fields": fields, "sources": sources}
 
     def add_mail_pdf(self, manuscript_id, name, body):
         return self.add_uploads(manuscript_id, [(name, body)], only_if_missing_pdf=True) is not None
@@ -544,24 +602,30 @@ class Storage:
         items = collect_uploads(uploads)
         if only_if_missing_pdf and not (len(items) == 1 and items[0].kind == "pdf" and items[0].pages):
             return None
+        review_links = _import_review_links(items, review_links)
         automatic, automatic_sources = _automatic_metadata(items, agent_metadata)
         written = []
         try:
             with self._connect(write=True) as connection:
                 current = self._manuscript(connection, manuscript_id)
                 if only_if_missing_pdf and connection.execute(
-                    "SELECT 1 FROM files WHERE manuscript_id = ? AND kind = 'pdf'", (manuscript_id,)
+                    "SELECT 1 FROM files WHERE manuscript_id = ? AND kind = 'pdf' AND page_count > 0", (manuscript_id,)
                 ).fetchone():
                     return None
                 sources = json.loads(current["metadata_sources"])
                 updates = {}
+                invitations = {row["name"] for row in connection.execute(
+                    "SELECT name FROM files WHERE manuscript_id = ? AND kind = 'invitation'", (manuscript_id,)
+                )}
                 for key, value in automatic.items():
                     source = sources.get(key, "")
                     missing = not current[key] and source != "手动填写"
                     fallback_title = key == "title" and current[key] == "未命名稿件" and source != "手动填写"
                     inferred_title = (key == "title" and (source.startswith("文件名 · ") or source == "邮箱订阅 · 稿号")
                                       and not automatic_sources[key].startswith("文件名 · "))
-                    if missing or fallback_title or inferred_title:
+                    pdf_replaces_notice = (key in FRONT_METADATA_FIELDS and automatic_sources[key].startswith("PDF 前置页 · ")
+                                           and (source in invitations or source == "邮箱订阅" or source.startswith("AI 识别 · ")))
+                    if missing or fallback_title or inferred_title or pdf_replaces_notice:
                         updates[key] = value
                         sources[key] = automatic_sources[key]
                 skipped = self._write_originals(connection, manuscript_id, items, written)
@@ -660,8 +724,9 @@ class Storage:
         result["rects"] = json.dumps(rects, separators=(",", ":"))
         return result
 
-    def add_annotations(self, manuscript_id, fields_list):
+    def add_annotations(self, manuscript_id, fields_list, *, inserted_only=False):
         saved = []
+        changed = False
         with self._connect(write=True) as connection:
             self._manuscript(connection, manuscript_id)
             for fields in fields_list:
@@ -672,7 +737,8 @@ class Storage:
                         (values["file_id"], values["page"], values["source"], values["quote"], values["comment"]),
                     ).fetchone()
                     if duplicate:
-                        saved.append(_annotation_dict(duplicate))
+                        if not inserted_only:
+                            saved.append(_annotation_dict(duplicate))
                         continue
                 now = _timestamp()
                 row = {"id": uuid4().hex, "manuscript_id": manuscript_id, **values, "created_at": now, "updated_at": now}
@@ -680,7 +746,8 @@ class Storage:
                 params = ", ".join("?" for _ in row)
                 connection.execute(f"INSERT INTO annotations ({columns}) VALUES ({params})", tuple(row.values()))
                 saved.append(_annotation_dict(row))
-            if saved:
+                changed = True
+            if changed:
                 connection.execute("UPDATE manuscripts SET updated_at = ? WHERE id = ?", (_timestamp(), manuscript_id))
         return saved
 
@@ -707,6 +774,17 @@ class Storage:
                 raise KeyError("该稿件没有此批注。")
             connection.execute("UPDATE manuscripts SET updated_at = ? WHERE id = ?", (_timestamp(), manuscript_id))
 
+    def delete_annotations(self, manuscript_id, annotation_ids):
+        if not annotation_ids:
+            return
+        with self._connect(write=True) as connection:
+            deleted = connection.executemany(
+                "DELETE FROM annotations WHERE id = ? AND manuscript_id = ?",
+                ((annotation_id, manuscript_id) for annotation_id in annotation_ids),
+            )
+            if deleted.rowcount:
+                connection.execute("UPDATE manuscripts SET updated_at = ? WHERE id = ?", (_timestamp(), manuscript_id))
+
     @contextmanager
     def _pdf(self, file_id):
         file = self.get_file(file_id)
@@ -726,15 +804,30 @@ class Storage:
             raise ValueError("页码超出 PDF 范围。")
         return document[page - 1]
 
-    def render_pdf(self, file_id, page, scale=1.5):
+    def pdf_layout(self, file_id, start, limit):
+        with self._pdf(file_id) as document:
+            pages = []
+            for index in range(start - 1, min(start + limit - 1, document.page_count)):
+                bounds = document[index].rect
+                if bounds.is_valid and not bounds.is_empty:
+                    pages.append({"page": index + 1, "width": bounds.width, "height": bounds.height})
+            return {"page_count": document.page_count, "pages": pages}
+
+    def render_pdf(self, file_id, page, scale=1.5, width=None):
         if not isinstance(scale, (int, float)) or not math.isfinite(scale) or scale <= 0:
             raise ValueError("PDF 缩放比例无效。")
+        if width is not None and (type(width) is not int or not 64 <= width <= MAX_PDF_RENDER_WIDTH):
+            raise ValueError("PDF 预览宽度无效。")
         with self._pdf(file_id) as document:
             selected = self._pdf_page(document, page)
             bounds = selected.rect
             if not bounds.is_valid or bounds.is_empty:
                 raise ValueError("PDF 页面的尺寸无效。")
-            scale = min(scale, 3, 1900 / bounds.width, 2400 / bounds.height)
+            if width is None:
+                scale = min(scale, 3, 1900 / bounds.width, 2400 / bounds.height)
+            else:
+                scale = min(width / bounds.width, MAX_PDF_RENDER_HEIGHT / bounds.height,
+                            math.sqrt(MAX_PDF_RENDER_PIXELS / (bounds.width * bounds.height)))
             return selected.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False).tobytes("png")
 
     def pdf_text(self, file_id, page):

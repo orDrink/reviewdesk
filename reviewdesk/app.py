@@ -7,6 +7,7 @@ import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from hashlib import sha256
 from pathlib import Path
 from threading import Event, RLock
 from typing import Literal
@@ -23,7 +24,7 @@ from .inbox import InboxChanged, PdfInbox
 from .mail_source import extract_review_links
 from .mail_subscription import MailSubscription
 from .state import WorkflowState
-from .storage import FinalReviewChanged, Storage
+from .storage import MAX_PDF_RENDER_WIDTH, FinalReviewChanged, Storage
 from .storage_imports import pasted_notification
 
 
@@ -83,6 +84,7 @@ class SelectionTranslation(BaseModel):
     page: int = Field(ge=1)
     text: str = Field(min_length=1, max_length=2000)
     language: str = Field(default="简体中文", pattern=LANGUAGES.pattern, max_length=40)
+    target: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     allow_ai: StrictBool = False
     allow_remote: StrictBool = False
 
@@ -95,17 +97,26 @@ class InboxSettings(BaseModel):
     path: str = Field(default="", max_length=2048)
 
 
+class ManuscriptMetadataSource(BaseModel):
+    file_id: str | None = Field(default=None, min_length=1, max_length=100)
+
+
 class Interrupted(Exception):
     pass
 
 
+def selection_target(settings: dict) -> str:
+    parts = [settings[key] for key in ("provider", "base_url", "model")]
+    return sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
+
+
 class Desk:
-    def __init__(self, data_dir: Path):
+    def __init__(self, data_dir: Path, inbox_dir: Path | None = None):
         self.library = Storage(data_dir)
         self.state = WorkflowState(data_dir)
         self.mail = MailSubscription(self.state, self.library, self.pdf_call)
         inbox_parent = data_dir.parent if data_dir == DEFAULT_DATA_DIR.resolve() else data_dir
-        self.inbox = PdfInbox(self.state, inbox_parent / "待导入PDF")
+        self.inbox = PdfInbox(self.state, inbox_dir or inbox_parent / "待导入PDF")
         self.lock = RLock()
         self.key = ""
         self.events: dict[str, Event] = {}
@@ -155,10 +166,12 @@ class Desk:
         manuscript = self.library.get_manuscript(artifact["manuscript_id"])
         return artifact, manuscript, reports.candidate_review(artifact, manuscript)
 
-    def authorized_model(self, allow_ai: bool, allow_remote: bool) -> dict:
+    def authorized_model(self, allow_ai: bool, allow_remote: bool, target: str | None = None) -> dict:
         if not allow_ai:
             raise HTTPException(403, "请先确认期刊政策允许本次模型处理。")
         settings = workflow.validate_settings(self.settings())
+        if target is not None and target != selection_target(settings):
+            raise HTTPException(409, "划词翻译的模型设置已更改，请重新确认。")
         if settings["is_remote"] and not allow_remote:
             raise HTTPException(403, "请确认本次选中的文字可以发送给所选模型。")
         return settings
@@ -201,7 +214,12 @@ class Desk:
                 raise HTTPException(409, "这篇稿件已有任务在运行或排队。") from error
             event = Event()
             self.events[job["id"]] = event
-            self.pending[job["id"]] = self.executor.submit(self.run_job, job, form, settings, event)
+            try:
+                self.pending[job["id"]] = self.executor.submit(self.run_job, job, form, settings, event)
+            except RuntimeError as error:
+                self.events.pop(job["id"], None)
+                self.state.update_job(job["id"], "failed", 0, "任务未启动", "审稿台正在关闭，重新打开后可重试。")
+                raise HTTPException(503, "审稿台正在关闭，重新打开后可重试。") from error
         return job
 
     def cancel_job(self, job_id: str) -> dict:
@@ -223,10 +241,13 @@ class Desk:
         job_id, manuscript_id, file_id = job["id"], job["manuscript_id"], job["file_id"]
         fraction = 0.0
 
-        def progress(value: float, message: str):
-            nonlocal fraction
+        def check_cancelled():
             if event.is_set():
                 raise Interrupted
+
+        def progress(value: float, message: str):
+            nonlocal fraction
+            check_cancelled()
             fraction = max(fraction, min(0.97, value))
             self.state.update_job(job_id, "running", fraction, message)
 
@@ -240,26 +261,32 @@ class Desk:
             translated_front = None
             if translating:
                 progress(0.03, "正在提取并翻译题目、关键词和摘要")
-                hints = {**metadata, "abstract": manuscript.get("abstract", "")}
+                hints = {**metadata, "abstract": manuscript.get("abstract", ""), "keywords": manuscript.get("keywords", "")}
                 if manuscript.get("metadata_sources", {}).get("title", "").startswith("文件名"):
                     hints["title"] = ""
-                translated_front = translation.front_matter(pages, hints, form.language, settings, form.allow_remote)
+                translated_front = translation.front_matter(
+                    pages, hints, form.language, settings, form.allow_remote, check_cancelled=check_cancelled
+                )
             run_main = form.mode in {"review", "full"} or form.translation_scope == "full"
             if run_main:
                 mode = "review" if form.mode == "full" and form.translation_scope == "front_matter" else form.mode
                 output = workflow.run_workflow(mode=mode, pages=pages, settings=settings, metadata=metadata,
                                                language=form.language, review_language=form.review_language,
                                                template=form.template, allow_remote=form.allow_remote,
-                                               progress=(lambda value, message: progress(0.15 + 0.8 * value, message)) if translating else progress)
+                                               progress=(lambda value, message: progress(0.15 + 0.8 * value, message)) if translating else progress,
+                                               check_cancelled=check_cancelled)
             else:
                 output = {"coverage": {"total_pages": len(pages), "text_pages": sum(bool(page["text"]) for page in pages),
                                        "translated_pages": 0, "missing_pages": []}}
             progress(0.97, "正在核对原文位置并保存成果")
             marks = []
-            coverage = output.get("coverage", {})
+            coverage = output.setdefault("coverage", {})
+            physical_pages = max(file["page_count"], len(pages))
+            coverage["total_pages"] = physical_pages
+            if physical_pages > len(pages):
+                coverage["unindexed_pages"] = physical_pages - len(pages)
             for issue in output.get("issues", []):
-                if event.is_set():
-                    raise Interrupted
+                check_cancelled()
                 if not issue.get("verified"):
                     continue
                 if issue.get("recommended") is False:
@@ -277,12 +304,21 @@ class Desk:
                 outputs.append(("review", output["review"]["language"],
                                 {**output["review"], "issues": output.get("issues", []), "coverage": coverage}))
             with self.lock:
-                if event.is_set():
-                    raise Interrupted
-                if marks:
-                    self.library.add_annotations(manuscript_id, marks)
-                self.state.finish_job(job, outputs,
-                                      "已完成，部分页面需人工核读" if coverage.get("missing_pages") else "已完成")
+                check_cancelled()
+                inserted_marks = []
+                finished = False
+                try:
+                    if marks:
+                        inserted_marks = self.library.add_annotations(manuscript_id, marks, inserted_only=True)
+                    missing_abstract = bool(translating and manuscript.get("abstract")
+                                            and not translated_front.get("abstract", {}).get("translation"))
+                    incomplete = missing_abstract or (run_main and bool(
+                        coverage.get("missing_pages") or coverage.get("unindexed_pages")
+                    ))
+                    finished = self.state.finish_job(job, outputs, "已完成，部分内容需人工核读" if incomplete else "已完成")
+                finally:
+                    if inserted_marks and not finished:
+                        self.library.delete_annotations(manuscript_id, [mark["id"] for mark in inserted_marks])
         except Interrupted:
             self.state.update_job(job_id, "cancelled", fraction, "任务已取消")
         except Exception as error:
@@ -332,20 +368,23 @@ def object_json(value: str) -> dict:
     return result
 
 
-def create_app(data_dir: Path | str | None = None) -> FastAPI:
+def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = None,
+               start_mail: bool = True) -> FastAPI:
     directory = Path(data_dir or os.environ.get("REVIEWDESK_DATA_DIR") or DEFAULT_DATA_DIR).resolve()
-    desk = Desk(directory)
+    desk = Desk(directory, inbox_dir)
 
     @asynccontextmanager
     async def lifespan(_app):
         desk.state.recover_interrupted()
         desk.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reviewdesk")
         desk.pdf_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reviewdesk-pdf")
-        desk.mail.start()
+        if start_mail:
+            desk.mail.start()
         try:
             yield
         finally:
-            desk.mail.close()
+            if start_mail:
+                desk.mail.close()
             for job_id in list(desk.events):
                 desk.cancel_job(job_id)
             desk.executor.shutdown(wait=False, cancel_futures=True)
@@ -468,6 +507,10 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         desk.library.update_manuscript(manuscript_id, fields)
         return desk.detail(manuscript_id)
 
+    @app.post("/api/manuscripts/{manuscript_id}/metadata/extract")
+    def preview_metadata(manuscript_id: str, form: ManuscriptMetadataSource):
+        return desk.pdf_call(desk.library.extract_manuscript_front_matter, manuscript_id, form.file_id)
+
     @app.post("/api/manuscripts/{manuscript_id}/files", status_code=201)
     async def add_files(manuscript_id: str, files: list[UploadFile] = File(default=[]),
                         notification_text: str = Form(default=""), inbox_selection: str = Form(default="[]"),
@@ -489,9 +532,14 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         return FileResponse(desk.library.file_path(file), media_type="application/octet-stream",
                             headers={"Content-Disposition": exports.content_disposition(file["name"])})
 
+    @app.get("/api/files/{file_id}/page-layout")
+    def page_layout(file_id: str, start: int = Query(default=1, ge=1), limit: int = Query(default=100, ge=1, le=256)):
+        return desk.pdf_call(desk.library.pdf_layout, file_id, start, limit)
+
     @app.get("/api/files/{file_id}/pages/{page}/image")
-    def page_image(file_id: str, page: int, scale: float = Query(default=1.5, ge=0.5, le=3)):
-        return Response(desk.pdf_call(desk.library.render_pdf, file_id, page, scale), media_type="image/png")
+    def page_image(file_id: str, page: int, scale: float = Query(default=1.5, ge=0.5, le=3),
+                   width: int | None = Query(default=None, ge=64, le=MAX_PDF_RENDER_WIDTH)):
+        return Response(desk.pdf_call(desk.library.render_pdf, file_id, page, scale, width), media_type="image/png")
 
     @app.get("/api/files/{file_id}/pages/{page}/text")
     def page_text(file_id: str, page: int):
@@ -511,7 +559,7 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
             words = desk.pdf_call(desk.library.pdf_text, file_id, form.page)["words"]
             if not translation.contains_selection(text, [" ".join(word["text"] for word in words)]):
                 raise ValueError("划选文字无法和本页原文匹配，请缩小范围后重试。")
-        settings = desk.authorized_model(form.allow_ai, form.allow_remote)
+        settings = desk.authorized_model(form.allow_ai, form.allow_remote, form.target)
         return translation.translate_selection(text, form.language, settings, form.allow_remote)
 
     @app.get("/api/files/{file_id}/annotated.pdf")
@@ -647,11 +695,13 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
 
     @app.get("/api/settings")
     def get_settings():
-        return {**workflow.public_settings(desk.settings()), "supports_notification_analysis": True}
+        settings = workflow.public_settings(desk.settings())
+        return {**settings, "selection_target": selection_target(settings), "supports_notification_analysis": True}
 
     @app.put("/api/settings")
     def update_settings(fields: dict):
-        return {**desk.save_settings(fields), "supports_notification_analysis": True}
+        settings = desk.save_settings(fields)
+        return {**settings, "selection_target": selection_target(settings), "supports_notification_analysis": True}
 
     @app.post("/api/settings/test")
     def test_settings(form: RemoteConsent):

@@ -78,7 +78,7 @@ class MailWorkflowTest(unittest.TestCase):
                 self.assertNotIn(b"fixture-only", Path(directory, "workflow.sqlite3").read_bytes())
 
             messages.append(MailItem(12, "Synthetic reminder", "<b@journal.example>",
-                                     {**PAPER, "manuscript_number": "demo-123", "doi": "10.0000/example",
+                                     {**PAPER, "manuscript_number": "demo-123", "keywords": "Synthetic term",
                                       "due_date": "2030-04-29"}))
             with patch.dict(os.environ, {SETTINGS["password_env"]: "fixture-only"}):
                 with TestClient(create_app(directory), base_url="http://127.0.0.1") as client:
@@ -90,7 +90,7 @@ class MailWorkflowTest(unittest.TestCase):
                     self.assertEqual(scans[-1], ("47", 8))
                     self.assertEqual(wait_for_sync(client)["last_imported"], 1)
                     item, = client.get("/api/manuscripts").json()
-                    self.assertEqual((item["due_date"], item["doi"]), ("2030-04-28", "10.0000/example"))
+                    self.assertEqual((item["due_date"], item["keywords"]), ("2030-04-28", "Synthetic term"))
                     with pymupdf.open() as pdf:
                         pdf.new_page().insert_text((72, 72), "Synthetic main PDF")
                         result = client.post(detail_url + "/files",

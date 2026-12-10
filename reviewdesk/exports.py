@@ -28,21 +28,46 @@ EDITOR_HEADING = re.compile(
     re.I,
 )
 HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
+EDITOR_LABEL = re.compile(
+    r"^(?:confidential(?:\s+(?:comments?|notes?|remarks?))?(?:\s+(?:to|for)\s+(?:the\s+)?editor)?"
+    r"|(?:private|editor[ -]only)\s+(?:comments?|notes?|remarks?)(?:\s+(?:to|for)\s+(?:the\s+)?editor)?"
+    r"|(?:comments?|notes?|remarks?)\s+(?:to|for)\s+(?:the\s+)?editor"
+    r"|(?:reviewer\s+)?recommendation|decision recommendation|给编辑的(?:保密)?意见|编辑(?:保密|专阅)?意见"
+    r"|致编辑(?:的意见)?|仅供编辑(?:参考|阅读|审阅|查看)?|审稿结论|推荐决策|处理建议)\s*(?:[:：]|$)",
+    re.I,
+)
+AUTHOR_LABEL = re.compile(
+    r"^(?:(?:comments?|notes?|remarks?)\s+(?:to|for)\s+(?:the\s+)?authors?"
+    r"|author\s+comments?|给作者的意见|致作者(?:的意见)?|作者意见)\s*(?:[:：]|$)", re.I,
+)
+SETEXT_RULE = re.compile(r"^\s{0,3}(?:=+|-{2,})\s*$")
 
 
 def author_markdown(markdown: str) -> str:
-    """Omit sections explicitly marked as private to the editor."""
+    """Omit explicitly labeled editor sections in drafts and pasted reviews."""
+    source = markdown.splitlines()
     lines = []
     skip_level = 0
-    for line in markdown.splitlines():
+    skip_underline = False
+    for index, line in enumerate(source):
+        if skip_underline:
+            skip_underline = False
+            continue
         heading = HEADING.match(line)
+        content = heading[2] if heading else line.strip()
+        label = re.sub(r"^(?:(?:>\s*)|(?:[-*+]\s+))+", "", content)
+        label = re.sub(r"[*_\x60]+", "", label).strip()
+        underlined = not heading and index + 1 < len(source) and SETEXT_RULE.fullmatch(source[index + 1])
+        level = len(heading[1]) if heading else 1 if underlined and "=" in source[index + 1] else 2
+        if (heading and EDITOR_HEADING.search(content)) or EDITOR_LABEL.match(label):
+            skip_level = min(skip_level or level, level)
+            skip_underline = bool(underlined)
+            continue
         if heading:
-            level = len(heading[1])
-            if EDITOR_HEADING.search(heading[2]):
-                skip_level = min(skip_level or level, level)
-                continue
             if skip_level and level <= skip_level:
                 skip_level = 0
+        elif AUTHOR_LABEL.match(label):
+            skip_level = 0
         if not skip_level:
             lines.append(line)
     return "\n".join(lines).strip() + "\n"
@@ -173,15 +198,21 @@ def calendar_ics(manuscripts: list[dict]) -> str:
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//ReviewDesk//Peer Review//ZH", "CALSCALE:GREGORIAN"]
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     for row in manuscripts:
-        due = row.get("due_date", "")
-        if row["status"] in {"submitted", "archived"} or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", due or ""):
+        if row["status"] in {"submitted", "archived"}:
             continue
         description = " · ".join(part for part in (row.get("journal"), row.get("manuscript_number")) if part)
-        lines.extend(["BEGIN:VEVENT", f"UID:{row['id']}@reviewdesk.local", f"DTSTAMP:{stamp}",
-                      f"DTSTART;VALUE=DATE:{due.replace('-', '')}",
-                      f"SUMMARY:{_ics_escape('审稿截止 · ' + row['title'])}",
-                      f"DESCRIPTION:{_ics_escape(description)}", "BEGIN:VALARM", "ACTION:DISPLAY",
-                      "TRIGGER:-P2D", "DESCRIPTION:论文审稿将在两天后截止", "END:VALARM", "END:VEVENT"])
+        deadlines = [("due_date", "", "审稿截止", "P2D", "论文审稿将在两天后截止")]
+        if row["status"] == "inbox":
+            deadlines.append(("reply_due_date", "-reply", "邀请回复截止", "P1D", "审稿邀请需要在明天前回复"))
+        for field, uid_suffix, label, lead, reminder in deadlines:
+            due = row.get(field) or ""
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", due):
+                continue
+            lines.extend(["BEGIN:VEVENT", f"UID:{row['id']}{uid_suffix}@reviewdesk.local", f"DTSTAMP:{stamp}",
+                          f"DTSTART;VALUE=DATE:{due.replace('-', '')}",
+                          f"SUMMARY:{_ics_escape(label + ' · ' + row['title'])}",
+                          f"DESCRIPTION:{_ics_escape(description)}", "BEGIN:VALARM", "ACTION:DISPLAY",
+                          f"TRIGGER:-{lead}", f"DESCRIPTION:{reminder}", "END:VALARM", "END:VEVENT"])
     return "\r\n".join(_ics_fold(line) for line in [*lines, "END:VCALENDAR", ""])
 
 

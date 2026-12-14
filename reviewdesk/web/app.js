@@ -58,6 +58,20 @@ const reportLanguages = {bilingual: "中英双语", zh: "中文", en: "English"}
 const reportDecisions = {undecided: "待定", accept: "接收 · Accept", minor_revision: "小修 · Minor revision", major_revision: "大修 · Major revision", reject: "拒稿 · Reject"};
 const reviewSessions = new Map();
 const openReportEditors = new Set();
+const defaultPreferences = {landing: "overview", pdf_zoom: 100, show_status_bar: true, theme: "navy", appearance: "system"};
+const themeOptions = {navy: "普鲁士蓝", teal: "深青", plum: "梅紫", amber: "琥珀"};
+const appearanceOptions = {system: "跟随系统", light: "浅色", dark: "深色"};
+const systemAppearance = window.matchMedia?.("(prefers-color-scheme: dark)");
+const landingOptions = {overview: "工作台", library: "稿件库", deadlines: "截止日期"};
+const zoomOptions = Object.fromEntries(Array.from({length: 10}, (_, index) => {
+  const zoom = 40 + index * 20;
+  return [zoom, `${zoom}%`];
+}));
+const workspaceOperationHints = {
+  copy: "复制当前稿件库到新目录，并保留原目录。复制完成后请重启再继续编辑，之后的改动才会存入新目录。",
+  open: "打开已包含 ReviewDesk 数据库的目录。",
+  create: "在新目录建立空白稿件库。",
+};
 const main = document.querySelector("main");
 const dialog = document.querySelector("dialog");
 const toast = document.querySelector("#toast");
@@ -69,9 +83,20 @@ let routeTicket = 0;
 let readerLayout = null;
 let readerResize = null;
 let selectionRequest = null;
+let workspaceTimeout;
+let workspaceRequest;
+let workspaceRevision = 0;
+let workspaceBusy = false;
 const state = {
   inboxSettings: null,
   mailSettings: null,
+  workspace: null,
+  workspaceError: "",
+  preferences: {...defaultPreferences},
+  preferencesError: "",
+  readerExpanded: false,
+  pdfExplicit: false,
+  focusedReportId: "",
   selectingWords: false, wordSelection: null, wordTranslation: null, selectionConsent: null, issueFilter: "all",
   route: "overview", manuscripts: [], manuscript: null, settings: null, filter: "all", search: "", sort: "due", calendar: new Date(), selectedDate: "", tab: "pdf", fileId: "", page: 1, zoom: 100, annotationId: "", translationPage: 1, artifactId: "", artifact: null, marking: false, drafts: new Map(),
 };
@@ -134,6 +159,142 @@ async function api(path, {method = "GET", body, ...rest} = {}) {
     throw error;
   }
   return result;
+}
+
+function workspaceNumber(value) {
+  return new Intl.NumberFormat("zh-CN").format(Number(value) || 0);
+}
+
+function workspaceMode(data) {
+  return data.mode === "desktop" ? "桌面版" : "源码浏览器版";
+}
+
+function paintWorkspaceStatusBar() {
+  const workspace = state.workspace;
+  const counts = workspace?.counts || {};
+  const connected = Boolean(workspace) && !state.workspaceError;
+  const bar = document.querySelector("#workspace-status-bar");
+  bar.hidden = !state.preferences.show_status_bar;
+  const connection = document.querySelector("#workspace-connection");
+  const status = state.workspaceError ? "本机服务未响应" : connected ? "本机服务已连接" : "正在连接本机服务";
+  if (connection.textContent !== status) connection.textContent = status;
+  connection.dataset.state = state.workspaceError ? "offline" : connected ? "online" : "checking";
+  const version = document.querySelector("#workspace-version");
+  version.hidden = !workspace;
+  version.textContent = workspace ? [workspaceMode(workspace), workspace.version ? `v${workspace.version}` : ""].filter(Boolean).join(" · ") : "";
+  const activity = document.querySelector("#workspace-activity");
+  activity.hidden = !connected;
+  activity.textContent = Number(counts.active_jobs) > 0
+    ? `${workspaceNumber(counts.active_jobs)} 项任务运行或排队`
+    : `稿件 ${workspaceNumber(counts.manuscripts)} · 附件 ${workspaceNumber(counts.files)}`;
+  document.querySelector("#workspace-status-retry").hidden = !state.workspaceError;
+}
+
+function scheduleWorkspaceStatus() {
+  clearTimeout(workspaceTimeout);
+  if (document.hidden || workspaceBusy) return;
+  const active = Number(state.workspace?.counts?.active_jobs) > 0;
+  workspaceTimeout = setTimeout(refreshWorkspace, active ? 5_000 : 25_000);
+}
+
+function paintWorkspaceSettings(rebuild = false) {
+  const section = document.querySelector("#workspace-settings");
+  if (!section) return;
+  if (rebuild) {
+    section.innerHTML = workspaceSettingsContent();
+  } else {
+    section.querySelector("#workspace-summary").innerHTML = workspaceSummary();
+  }
+  const download = section.querySelector("[data-workspace-export]");
+  if (download) {
+    download.hidden = !state.workspace || Boolean(state.workspaceError);
+    paintWorkspaceExport(download);
+  }
+}
+
+function paintWorkspaceExport(download) {
+  const disabled = Number(state.workspace?.counts?.active_jobs) > 0 || workspaceBusy;
+  if (disabled) download.removeAttribute("href");
+  else download.href = "/api/workspace/export";
+  download.setAttribute("aria-disabled", String(disabled));
+}
+
+function refreshWorkspace() {
+  if (workspaceBusy) return Promise.resolve();
+  if (workspaceRequest) return workspaceRequest;
+  clearTimeout(workspaceTimeout);
+  const revision = workspaceRevision;
+  workspaceRequest = api("/api/workspace", {signal: AbortSignal.timeout?.(6_000)})
+    .then(data => {
+      if (revision !== workspaceRevision) return;
+      const rebuild = !state.workspace || state.workspace.can_switch !== data.can_switch;
+      const changed = state.workspaceError || JSON.stringify(data) !== JSON.stringify(state.workspace);
+      state.workspace = data;
+      state.workspaceError = "";
+      if (rebuild || changed) paintWorkspaceSettings(rebuild);
+    })
+    .catch(error => {
+      if (revision !== workspaceRevision) return;
+      const message = error.status === 404
+        ? "请关闭程序并重新打开，以载入稿件库管理接口。"
+        : "暂时无法读取稿件库。请检查审稿台是否正在运行。";
+      if (state.workspaceError !== message) {
+        state.workspaceError = message;
+        paintWorkspaceSettings();
+      }
+    })
+    .finally(() => {
+      workspaceRequest = null;
+      paintWorkspaceStatusBar();
+      scheduleWorkspaceStatus();
+    });
+  return workspaceRequest;
+}
+
+function nativeWorkspacePicker() {
+  return typeof window.pywebview?.api?.pick_workspace_directory === "function";
+}
+
+function paintNativeWorkspacePickers() {
+  for (const picker of document.querySelectorAll("[data-action='workspace-pick-directory']")) picker.hidden = !nativeWorkspacePicker();
+}
+
+async function pickWorkspaceDirectory(control) {
+  const field = control.form?.elements.path;
+  if (!field || !nativeWorkspacePicker()) return;
+  control.disabled = true;
+  try {
+    const selected = await window.pywebview.api.pick_workspace_directory();
+    if (field.isConnected && typeof selected === "string" && selected) field.value = selected;
+  } finally {
+    control.disabled = false;
+  }
+}
+
+async function changeWorkspace(path, body, message) {
+  if (workspaceBusy) throw new Error("稿件库操作正在进行，请等待完成。");
+  workspaceBusy = true;
+  workspaceRevision += 1;
+  clearTimeout(workspaceTimeout);
+  const section = document.querySelector("#workspace-settings");
+  section?.setAttribute("aria-busy", "true");
+  const progress = section?.querySelector("#workspace-progress");
+  if (progress) progress.hidden = false;
+  const download = section?.querySelector("[data-workspace-export]");
+  if (download) paintWorkspaceExport(download);
+  try {
+    state.workspace = await api(path, {method: "POST", body});
+    state.workspaceError = "";
+    paintWorkspaceStatusBar();
+    paintWorkspaceSettings();
+    toastMessage(message);
+  } finally {
+    workspaceBusy = false;
+    section?.setAttribute("aria-busy", "false");
+    if (progress) progress.hidden = true;
+    if (download?.isConnected) paintWorkspaceExport(download);
+    scheduleWorkspaceStatus();
+  }
 }
 
 function localDate(date = new Date()) {
@@ -322,9 +483,13 @@ function credentialStatus(config) {
 
 function settingsPage() {
   const config = state.settings || {};
-  return `${heading("模型与设置", "管理模型连接、PDF 收件夹和邮件订阅。", button("邮箱订阅", "jump-mail-settings", "mail"))}
+  const shortcuts = [["workspace", "稿件库"], ["preferences", "使用偏好"], ["provider", "模型连接"], ["inbox", "PDF 收件夹"], ["mail", "邮箱订阅"]];
+  return `${heading("模型与设置", "管理稿件库、界面偏好、模型连接和邮箱订阅。")}
+    <nav class="settings-shortcuts actions" aria-label="设置分区">${shortcuts.map(([section, label]) => `<button type="button" class="button" data-action="jump-settings" data-section="${section}">${label}</button>`).join("")}</nav>
     <div class="settings-stack">
-    <div class="items-grid"><section class="panel"><header class="panel-header"><h2>模型连接</h2>${config.model ? `<span class="status ${config.is_remote ? "due" : "active"}">${config.is_remote ? "远程端点" : "本地端点"}</span>` : '<span class="status">未配置</span>'}</header><div class="panel-body"><form id="settings-form" class="settings-stack"><div class="form-grid">
+    <section class="panel" id="workspace-settings" tabindex="-1" aria-labelledby="workspace-settings-title">${workspaceSettingsContent()}</section>
+    ${preferencesCard()}
+    <div class="items-grid"><section class="panel" id="provider-settings" tabindex="-1"><header class="panel-header"><h2>模型连接</h2>${config.model ? `<span class="status ${config.is_remote ? "due" : "active"}">${config.is_remote ? "远程端点" : "本地端点"}</span>` : '<span class="status">未配置</span>'}</header><div class="panel-body"><form id="settings-form" class="settings-stack"><div class="form-grid">
     <label class="form-field">服务类型<select id="provider-select" name="provider">${options(Object.fromEntries(Object.entries(providers).map(([key, [label]]) => [key, label])), config.provider || "ollama")}</select></label>
     <label class="form-field">请求超时（秒）<input name="timeout" type="number" min="5" max="600" value="${html(config.timeout || 120)}" required></label>
     <label class="form-field wide">API 基础地址<input id="base-url" name="base_url" type="url" value="${html(config.base_url || "http://127.0.0.1:11434/v1")}" required placeholder="http://127.0.0.1:11434/v1"></label>
@@ -335,6 +500,111 @@ function settingsPage() {
     </div><div class="actions"><button class="button primary" type="submit">保存设置</button>${button("测试已保存连接", "test-provider", "check")}</div><p id="settings-result" class="notice" hidden></p></form></div></section>
     <div class="settings-stack">${inboxSettingsCard()}<section class="panel"><header class="panel-header"><h2>模型与工具接入</h2></header><div class="panel-body"><ul class="resource-list"><li><strong>Ollama 与 LM Studio</strong> 启动本机服务后，填写已安装的模型，选择对应预设地址。<br><a href="https://docs.ollama.com/api/openai-compatibility" target="_blank" rel="noopener noreferrer">Ollama 接口文档</a> · <a href="https://lmstudio.ai/docs/developer/openai-compat" target="_blank" rel="noopener noreferrer">LM Studio 接口文档</a></li><li><strong>OpenAI 兼容 API</strong> 使用支持 Chat Completions 的端点，填写基础地址、模型标识和密钥。<br><a href="https://developers.openai.com/api/reference/resources/chat" target="_blank" rel="noopener noreferrer">Chat Completions 文档</a> · <a href="https://api-docs.deepseek.com/" target="_blank" rel="noopener noreferrer">DeepSeek API 文档</a></li><li><strong>Zotero</strong> 可通过稿件详情导出的 RIS 或 BibTeX 接收文献信息。<br><a href="https://www.zotero.org/support/moving_to_zotero" target="_blank" rel="noopener noreferrer">Zotero 导入文档</a></li></ul></div></section><section class="panel"><header class="panel-header"><h2>审稿保密</h2></header><div class="panel-body"><p class="hint">请按期刊规则选择可用的模型。每次运行前需要确认材料可用于 AI。远程端点还需要当次确认，处理时会向已配置端点发送稿件文本。模型草稿和标记需人工核对后使用。</p></div></section></div></div>
     ${mailSettingsCard()}</div>`;
+}
+
+function workspaceSummary() {
+  const workspace = state.workspace;
+  const error = state.workspaceError ? `<div class="workspace-warning"><p class="notice error">${html(state.workspaceError)}</p>${button("重试", "workspace-refresh", "retry")}</div>` : "";
+  if (!workspace) return error || '<p class="hint" role="status">正在读取稿件库…</p>';
+  const counts = workspace.counts || {};
+  const stats = [["稿件", counts.manuscripts], ["附件", counts.files], ["定稿", counts.final_reviews], ["运行或排队的任务", counts.active_jobs]];
+  const pending = workspace.pending_data_dir ? `<div class="notice workspace-pending">
+    <div><strong>下次启动时切换稿件库</strong><code>${html(workspace.pending_data_dir)}</code><p>保存工作后关闭并重新打开 ReviewDesk，即可启用上述目录。</p></div>
+    ${workspace.can_switch ? button("取消切换", "workspace-cancel", "close") : ""}
+  </div>` : "";
+  return `${error}
+    <dl class="workspace-stats">${stats.map(([label, value]) => `<div><dt>${label}</dt><dd>${workspaceNumber(value)}</dd></div>`).join("")}</dl>
+    <dl class="workspace-paths">
+      <div><dt>当前稿件库</dt><dd><code>${html(workspace.data_dir)}</code></dd></div>
+      <div><dt>PDF 收件夹</dt><dd><code>${html(workspace.inbox_dir || "默认路径")}</code></dd></div>
+      <div><dt>运行方式</dt><dd>${workspaceMode(workspace)}${workspace.version ? ` · v${html(workspace.version)}` : ""}</dd></div>
+      <div><dt>邮箱订阅</dt><dd>${workspace.mail_enabled ? "已启用" : "已关闭"}</dd></div>
+    </dl>${pending}`;
+}
+
+function workspacePathInput(id, label) {
+  return `<div class="workspace-directory-field">
+    <label class="form-field">${label}<input id="${id}" name="path" type="text" required spellcheck="false" autocomplete="off" placeholder="输入本机文件夹的完整路径"></label>
+    <button type="button" class="button" data-action="workspace-pick-directory"${nativeWorkspacePicker() ? "" : " hidden"}>选择文件夹</button>
+  </div>`;
+}
+
+function workspaceSettingsContent() {
+  const workspace = state.workspace;
+  const exportDisabled = Number(workspace?.counts?.active_jobs) > 0 || workspaceBusy;
+  const controls = workspace?.can_switch ? `<div class="workspace-settings-grid">
+      <form id="workspace-location-form" class="workspace-settings-form">
+        <h3>更改稿件库位置</h3>
+        <label class="form-field">如何切换<select name="action" aria-describedby="workspace-action-hint">
+          <option value="copy">复制当前稿件库</option><option value="open">打开已有稿件库</option><option value="create">新建空白稿件库</option>
+        </select></label>
+        <p id="workspace-action-hint" class="hint">${workspaceOperationHints.copy}</p>
+        ${workspacePathInput("workspace-location-path", "目标目录")}
+        <div class="actions"><button type="submit" class="button primary">保存新位置</button></div>
+        <p class="notice error" data-form-error hidden></p>
+      </form>
+      <form id="workspace-import-form" class="workspace-settings-form">
+        <h3>从备份恢复</h3>
+        <label class="form-field">备份 ZIP<input name="file" type="file" accept=".zip,application/zip" required></label>
+        ${workspacePathInput("workspace-import-path", "恢复目录")}
+        <p class="hint">选择一个尚不存在的目录或空文件夹。恢复后可在下次启动时打开。</p>
+        <div class="actions"><button type="submit" class="button">恢复备份</button></div>
+        <p class="notice error" data-form-error hidden></p>
+      </form>
+    </div>` : workspace?.mode === "desktop"
+      ? '<p class="hint">当前启动参数或环境变量已锁定稿件库目录。若需切换，请调整启动配置后重新打开 ReviewDesk。</p>'
+      : workspace ? '<p class="hint">源码浏览器版可下载备份。若需打开其他稿件库，请关闭程序，并以 <code>--data-dir</code> 指定所需目录后重新启动。</p>' : "";
+  return `<header class="panel-header"><h2 id="workspace-settings-title">稿件库与备份</h2>
+    <a class="button" data-workspace-export aria-disabled="${exportDisabled}"${exportDisabled ? "" : ' href="/api/workspace/export"'} download${workspace && !state.workspaceError ? "" : " hidden"}>${icon("download", 16)}下载备份</a>
+    </header><div class="panel-body settings-stack">
+    <div id="workspace-summary" class="workspace-summary">${workspaceSummary()}</div>
+    ${workspace ? '<p class="hint">备份 ZIP 包含稿件库、审稿记录和原始附件。请等后台任务和邮件检查结束后下载，并妥善保存在本机。</p>' : ""}
+    ${controls}
+    <p id="workspace-progress" class="hint" role="status"${workspaceBusy ? "" : " hidden"}>正在处理稿件库，请稍候…</p>
+    </div>`;
+}
+
+function preferencesCard() {
+  const preferences = state.preferences;
+  return `<section class="panel" id="preferences-settings" tabindex="-1" aria-labelledby="preferences-title">
+    <header class="panel-header"><h2 id="preferences-title">使用偏好</h2></header>
+    <div class="panel-body"><form id="preferences-form" class="settings-stack">
+      <div class="form-grid">
+        <label class="form-field">启动时打开<select name="landing">${options(landingOptions, preferences.landing)}</select></label>
+        <label class="form-field">默认 PDF 缩放<select name="pdf_zoom">${options(zoomOptions, preferences.pdf_zoom)}</select></label>
+        <label class="form-field">显示模式<select name="appearance">${options(appearanceOptions, preferences.appearance)}</select></label>
+      </div>
+      <fieldset class="theme-field"><legend>主题颜色</legend><div class="theme-choices">${Object.entries(themeOptions).map(([theme, name]) => `<label class="theme-choice" data-theme-option="${theme}"><input type="radio" name="theme" value="${theme}"${theme === preferences.theme ? " checked" : ""}><span class="theme-swatch" aria-hidden="true"></span>${name}</label>`).join("")}</div></fieldset>
+      <label class="check"><input type="checkbox" name="show_status_bar"${preferences.show_status_bar ? " checked" : ""}>显示底部状态栏</label>
+      <div class="actions"><button type="submit" class="button">保存使用偏好</button></div>
+      <p class="notice error" data-form-error hidden></p>
+      ${state.preferencesError ? `<p class="notice error" data-preferences-read-error>${html(state.preferencesError)}</p>` : ""}
+    </form></div>
+  </section>`;
+}
+
+function focusSettingsSection(section) {
+  if (["workspace", "preferences", "provider", "inbox", "mail"].includes(section)) {
+    document.getElementById(`${section}-settings`)?.focus();
+  }
+}
+
+function readPreferences(value) {
+  return {
+    landing: Object.hasOwn(landingOptions, value?.landing) ? value.landing : defaultPreferences.landing,
+    pdf_zoom: Object.hasOwn(zoomOptions, value?.pdf_zoom) ? Number(value.pdf_zoom) : defaultPreferences.pdf_zoom,
+    show_status_bar: typeof value?.show_status_bar === "boolean" ? value.show_status_bar : defaultPreferences.show_status_bar,
+    theme: Object.hasOwn(themeOptions, value?.theme) ? value.theme : defaultPreferences.theme,
+    appearance: Object.hasOwn(appearanceOptions, value?.appearance) ? value.appearance : defaultPreferences.appearance,
+  };
+}
+
+function applyAppearance() {
+  const {theme, appearance} = state.preferences;
+  const scheme = appearance === "system" ? (systemAppearance?.matches ? "dark" : "light") : appearance;
+  document.documentElement.dataset.theme = theme;
+  document.documentElement.dataset.scheme = scheme;
+  document.querySelector('meta[name="theme-color"]').content = scheme === "dark" ? "#131924" : "#f5f6f2";
 }
 
 function inboxSettingsCard() {
@@ -514,12 +784,30 @@ function files() {
   return state.manuscript?.files || [];
 }
 
+const materialRoles = {auto: "自动识别", main: "主稿", supplement: "补充材料", attachment: "附件"};
+
+function revisionLabel(revision) {
+  return Number.isInteger(revision) && revision >= 0 ? `R${revision}` : "";
+}
+
+function materialLabel(file) {
+  return [materialRoles[file.role], revisionLabel(file.revision)].filter(Boolean).join(" · ");
+}
+
 function pdfFiles() {
   return files().filter(file => (file.kind === "pdf" || file.mime === "application/pdf" || String(file.name).toLowerCase().endsWith(".pdf")) && Number(file.page_count) > 0);
 }
 
+function latestMainFile(candidates) {
+  return candidates.filter(file => file.role === "main").sort((a, b) =>
+    (b.revision ?? -1) - (a.revision ?? -1) || String(b.created_at || "").localeCompare(String(a.created_at || "")),
+  )[0];
+}
+
 function currentPdf() {
-  return pdfFiles().find(file => String(file.id) === String(state.fileId)) || pdfFiles()[0];
+  const candidates = pdfFiles();
+  const selected = state.pdfExplicit && candidates.find(file => String(file.id) === String(state.fileId));
+  return selected || latestMainFile(candidates) || candidates[0];
 }
 
 function issuesForFile(fileId) {
@@ -600,12 +888,12 @@ function readerPane() {
     const description = unreadable ? "已保留的 PDF 暂时无法预览，可在材料页下载原件。" : "可导入主稿 PDF，或在材料页查看已保存的其他附件。";
     return `<section class="panel">${empty("没有可阅读的 PDF", description, "file", `<div class="actions centered">${attachments}${button("添加材料", "add-files", "plus")}</div>`)}</section>`;
   }
-  const controls = `${button(state.selectingWords ? "退出划词" : "划词翻译", "word-mode", "spark", state.selectingWords ? "primary" : "")}${button(state.marking ? "退出框选" : "框选批注", "mark-toggle", "edit", state.marking ? "primary" : "")}${iconButton("查看本页文本", "page-text", "file")}`;
+  const controls = `${button(state.selectingWords ? "退出划词" : "划词翻译", "word-mode", "spark", state.selectingWords ? "primary" : "")}${button(state.marking ? "退出框选" : "框选批注", "mark-toggle", "edit", state.marking ? "primary" : "")}${iconButton("查看本页文本", "page-text", "file")}<button type="button" class="button reader-expand" data-action="reader-expand" aria-pressed="${state.readerExpanded}" aria-controls="reader-issue-panel">${state.readerExpanded ? "显示批注栏" : "扩展阅读"}</button>`;
   const selectionBar = state.selectingWords ? `<div class="reader-selection"><span id="selection-message" role="status">正在读取文字层…</span><div class="actions"><button type="button" class="button" id="selection-retry" data-action="translate-selection" hidden>重试翻译</button>${button("清除选区", "clear-selection")}</div><div class="reader-inline-translation" id="selection-result" aria-live="polite" hidden></div></div>` : "";
   const pages = Array.from({length: Number(file.page_count)}, (_, index) => `<div class="reader-sheet${state.marking ? " marking" : ""}${state.selectingWords ? " selecting-words" : ""}" data-page="${index + 1}" role="group" aria-label="第 ${index + 1} 页"></div>`).join("");
-  return `<div class="reader-grid">
+  return `<div class="reader-grid${state.readerExpanded ? " reader-expanded" : ""}">
     <section class="panel reader" aria-label="PDF 阅读器">
-      <div class="reader-toolbar"><select id="reader-file" aria-label="选择 PDF">${pdfFiles().map(item => option(item.id, item.name, file.id)).join("")}</select>
+      <div class="reader-toolbar"><select id="reader-file" aria-label="选择 PDF">${pdfFiles().map(item => option(item.id, [item.name, materialLabel(item)].filter(Boolean).join(" · "), file.id)).join("")}</select>
         <div class="actions">${iconButton("上一页", "page-prev", "chevronUp", state.page <= 1)}<label class="reader-page-number"><input id="page-number" aria-label="页码" type="number" min="1" max="${Number(file.page_count)}" value="${state.page}"><span> / ${Number(file.page_count)}</span></label>${iconButton("下一页", "page-next", "chevronDown", state.page >= Number(file.page_count))}</div>
         <div class="actions">${iconButton("缩小", "zoom-out", "minus", state.zoom <= 40)}<span class="small muted" aria-label="缩放比例">${state.zoom}%</span>${iconButton("放大", "zoom-in", "plus", state.zoom >= 220)}</div>
         <div class="actions">${controls}</div>
@@ -614,7 +902,7 @@ function readerPane() {
       ${selectionBar}
       <div id="reader-scroll" class="reader-scroll" tabindex="0" aria-label="连续浏览 PDF"><div class="reader-pages" style="width:${state.zoom}%">${pages}</div></div>
     </section>
-    <section class="panel" aria-label="PDF 批注"><header class="panel-header"><h2>批注</h2>${button("页级批注", "issue-add", "plus")}</header>
+    <section class="panel" id="reader-issue-panel" aria-label="PDF 批注"><header class="panel-header"><h2>批注</h2>${button("页级批注", "issue-add", "plus")}</header>
       <div class="reader-issue-filter"><label class="form-field">问题等级<select id="reader-issue-filter">${options({all: "全部批注", ...severityNames}, state.issueFilter)}</select></label><span class="small muted" id="reader-issue-count" role="status">${visibleIssues(file.id).length} / ${issuesForFile(file.id).length} 条</span></div>
       <div id="reader-issue-results">${readerIssuesMarkup(file)}</div>
     </section></div>`;
@@ -631,12 +919,16 @@ function formattedBytes(value) {
 function materialsPane() {
   const item = state.manuscript;
   const links = reviewLinksMarkup(item);
-  const list = files().map(file => {
+  const materials = files();
+  const byId = new Map(materials.map(file => [String(file.id), file]));
+  const list = materials.map(file => {
     const pdf = pdfFiles().some(candidate => String(candidate.id) === String(file.id));
     const base = fileAPI(file.id);
     const previewText = file.kind === "document" && file.page_count > 0;
     const displayKind = kindNames[file.kind] || ({document: "文本稿件", invitation: "审稿邀请"}[file.kind]) || "附件";
-    return `<div class="file-row"><span class="file-chip">${icon("file", 16)}</span><div class="file-name"><strong>${html(file.name)}</strong><small>${html([displayKind, formattedBytes(file.size), file.page_count ? `${file.page_count} 页` : "", file.error].filter(Boolean).join(" · "))}</small></div><div class="actions">${pdf ? `<button class="button" type="button" data-action="open-pdf" data-id="${html(file.id)}">阅读</button>${linkButton("带批注 PDF", `${base}/annotated.pdf`, "download")}` : ""}${previewText ? `<button type="button" class="button" data-action="open-text" data-id="${html(file.id)}">查看文本</button>` : ""}${linkButton("原始文件", `${base}/original`, "download", pdf)}</div></div>`;
+    const previous = byId.get(String(file.previous_file_id));
+    const previousLabel = previous ? [revisionLabel(previous.revision), previous.name].filter(Boolean).join(" · ") : "";
+    return `<div class="file-row"><span class="file-chip">${icon("file", 16)}</span><div class="file-name"><strong>${html(file.name)}</strong><small>${html([materialLabel(file), displayKind, formattedBytes(file.size), file.page_count ? `${file.page_count} 页` : "", file.error].filter(Boolean).join(" · "))}</small>${previousLabel ? `<small>前一版 · ${html(previousLabel)}</small>` : ""}</div><div class="actions">${pdf ? `<button class="button" type="button" data-action="open-pdf" data-id="${html(file.id)}">阅读</button>${linkButton("带批注 PDF", `${base}/annotated.pdf`, "download")}` : ""}${previewText ? `<button type="button" class="button" data-action="open-text" data-id="${html(file.id)}">查看文本</button>` : ""}${linkButton("原始文件", `${base}/original`, "download", pdf)}</div></div>`;
   }).join("");
   const metadata = [
     ["期刊", item.journal], ["稿件编号", item.manuscript_number], ["作者", authorText(item.authors)],
@@ -722,8 +1014,10 @@ function translationPane() {
 function reviewEvidence(artifact) {
   const coverage = artifact?.data?.coverage;
   const unindexed = Number(coverage?.unindexed_pages || 0);
+  const extracted = Number(coverage?.extracted_chars || 0);
+  const truncated = Array.isArray(coverage?.truncated_pages) ? coverage.truncated_pages : [];
   const unverified = (artifact?.data?.issues || []).filter(issue => issue.verified === false);
-  const details = coverage?.total_pages ? `<p class="notice spaced">已审读 ${Number(coverage.reviewed_pages || 0)} / ${Number(coverage.total_pages)} 页，${Number(coverage.verified_issues || 0)} 条原文引用已匹配，${Number(coverage.pdf_located_issues || 0)} 条已定位到 PDF。${coverage.missing_pages?.length ? `缺少文字层的页码：${html(coverage.missing_pages.join("、"))}。` : ""}${unindexed > 0 ? `${unindexed} 页超出了本次正文提取范围，需查阅原始 PDF。` : ""}</p>` : "";
+  const details = coverage?.total_pages ? `<p class="notice spaced">已审读 ${Number(coverage.reviewed_pages || 0)} / ${Number(coverage.total_pages)} 页，${Number(coverage.verified_issues || 0)} 条原文引用已匹配，${Number(coverage.pdf_located_issues || 0)} 条已定位到 PDF。${extracted > 0 ? `主稿共提取 ${extracted.toLocaleString("zh-CN")} 字符。` : ""}${coverage.missing_pages?.length ? `缺少文字层的页码为 ${html(coverage.missing_pages.join("、"))}。` : ""}${truncated.length ? `第 ${html(truncated.join("、"))} 页仅提取部分正文，请对照原稿核读。` : ""}${unindexed > 0 ? `${unindexed} 页超出了本次正文提取范围，需查阅原始 PDF。` : ""}</p>` : "";
   const list = unverified.length ? `<details class="spaced"><summary class="small">待核验问题（${unverified.length}）</summary><p class="hint spaced">以下条目未匹配到可核验的原文，需对照原稿确认。</p><div class="issue-list">${unverified.map(issue => `<article class="issue"><div class="issue-meta"><span class="status minor">待核验</span>${issue.page ? `<span class="small muted">第 ${html(issue.page)} 页</span>` : ""}</div>${issue.category ? `<h3>${html(issue.category)}</h3>` : ""}<p>${html(issue.comment)}</p>${issue.quote ? `<blockquote>${html(issue.quote)}</blockquote>` : ""}${issue.request ? `<p>${html(issue.request)}</p>` : ""}</article>`).join("")}</div></details>` : "";
   return `${details}${list}`;
 }
@@ -734,10 +1028,11 @@ function reportPane() {
   const controls = `<div class="actions">${button("从模板生成", "create-report", "plus")}${button("运行 AI 审稿", "start-review", "spark")}${button(state.manuscript.final_review ? "记录新定稿" : "完成审稿", "complete-review", "check", "primary")}</div>`;
   if (!versions.length) return `<section class="panel"><div class="empty"><div class="empty-icon">${icon("message", 26)}</div><h3>暂无审稿意见</h3><p>从固定模板起草，也可由 AI 汇总问题，再人工修订。</p><div class="actions centered">${controls}</div></div></section>`;
   if (!artifact || String(artifact.id) !== String(state.artifactId)) return `<section class="panel"><div class="panel-body loading">正在读取审稿意见…</div></section>`;
-  const heading = `<header class="panel-header"><div class="actions"><h2>审稿意见</h2>${artifactSelector(versions, "选择审稿意见版本")}</div>${controls}</header>`;
+  const edit = artifact.kind === "final_review" ? "" : button("编辑当前意见", "report-open-editor", "edit");
+  const heading = `<header class="panel-header"><div class="actions"><h2>审稿意见</h2>${artifactSelector(versions, "选择审稿意见版本")}${edit}</div>${controls}</header>`;
   if (artifact.kind === "final_review") return `<section class="panel">${heading}${finalReviewPane(artifact, versions.find(item => item.id === artifact.id))}</section>`;
   const session = reviewSessions.get(artifact.id);
-  return `<div class="report-workbench"><section class="panel">${heading}<div class="panel-body report-overview">${reviewEvidence(artifact)}${session?.error ? `<div class="notice error report-session-error">${html(session.error)} ${button("重试读取候选", "review-candidates-retry", "retry")}</div>` : ""}</div></section>${session?.data ? reviewWorkbench(session) : ""}${reportEditor(artifact, !session?.data?.issues?.length)}</div>`;
+  return `<div class="report-workbench${state.focusedReportId === artifact.id ? " report-focus" : ""}"><section class="panel">${heading}<div class="panel-body report-overview">${reviewEvidence(artifact)}${session?.error ? `<div class="notice error report-session-error">${html(session.error)} ${button("重试读取候选", "review-candidates-retry", "retry")}</div>` : ""}</div></section>${session?.data ? reviewWorkbench(session) : ""}${reportEditor(artifact, !session?.data?.issues?.length)}</div>`;
 }
 
 function finalReviewPane(artifact, record) {
@@ -756,7 +1051,33 @@ function finalReviewPane(artifact, record) {
 function reportEditor(artifact, openByDefault) {
   const dirty = state.drafts.has(artifact.id);
   const markdown = state.drafts.get(artifact.id) ?? (artifact.data?.markdown || artifact.markdown || "");
-  return `<section class="panel report-editor" id="report-editor"><details id="report-editor-toggle"${openByDefault || openReportEditors.has(artifact.id) || dirty ? " open" : ""}><summary>编辑与导出当前版本</summary><div class="panel-body"><p class="hint">作者版导出只包含给作者的内容，编辑保密意见可另行导出。</p><form id="report-form" data-artifact-id="${html(artifact.id)}" class="spaced"><label class="form-field">Markdown 审稿意见<textarea id="report-markdown" name="markdown" class="report-area" spellcheck="false" required>${html(markdown)}</textarea></label><p class="hint spaced" id="report-draft-status" role="status">${dirty ? "有未保存的修订，请先保存再导出。" : ""}</p><div class="actions spaced"><button class="button primary" type="submit">保存修订</button>${artifactExports(artifact.id, ["md", "docx", "pdf"], false, true)}</div></form><details class="spaced"><summary class="small">含编辑保密意见 · 私下使用</summary><div class="actions spaced">${artifactExports(artifact.id, ["md", "docx", "pdf"], true, true)}</div></details></div></details></section>`;
+  const focused = state.focusedReportId === artifact.id;
+  return `<section class="panel report-editor" id="report-editor">
+    <details id="report-editor-toggle"${openByDefault || openReportEditors.has(artifact.id) || dirty || focused ? " open" : ""}>
+      <summary>编辑与导出当前版本</summary>
+      <div class="panel-body">
+        <form id="report-form" data-artifact-id="${html(artifact.id)}">
+          <div class="report-edit-bar"><div class="report-edit-label"><label for="report-markdown">审稿意见</label><span class="control-hint">Markdown</span></div><div class="actions"><button type="button" class="button" data-action="report-focus" aria-pressed="${focused}">${focused ? "退出专注编辑" : "专注编辑"}</button><button class="button primary" type="submit" title="保存修订（Ctrl+S）">保存修订</button></div></div>
+          <textarea id="report-markdown" name="markdown" class="report-area" spellcheck="false" required>${html(markdown)}</textarea>
+          <p class="hint report-edit-status" id="report-draft-status" data-dirty="${dirty}" role="status">${dirty ? "有未保存的修订，请先保存再导出。" : "当前版本已保存"}</p>
+          <p class="hint report-export-hint">作者版导出只包含给作者的内容，编辑保密意见可另行导出。</p>
+          <div class="actions report-export-actions">${artifactExports(artifact.id, ["md", "docx", "pdf"], false, true)}</div>
+        </form>
+        <details class="spaced"><summary class="small">含编辑保密意见 · 私下使用</summary><div class="actions spaced">${artifactExports(artifact.id, ["md", "docx", "pdf"], true, true)}</div></details>
+      </div>
+    </details>
+  </section>`;
+}
+
+function toggleReportFocus(control) {
+  const editor = control.closest(".report-workbench");
+  if (!editor || !state.artifact) return;
+  const focused = state.focusedReportId !== state.artifact.id;
+  state.focusedReportId = focused ? state.artifact.id : "";
+  editor.classList.toggle("report-focus", focused);
+  control.setAttribute("aria-pressed", String(focused));
+  control.textContent = focused ? "退出专注编辑" : "专注编辑";
+  if (focused) editor.querySelector("#report-markdown")?.focus();
 }
 
 function warnBeforeUnload(event) {
@@ -773,7 +1094,11 @@ function setReportDraft(id, markdown, savedMarkdown) {
 
   const form = document.querySelector("#report-form");
   if (form?.dataset.artifactId !== String(id)) return;
-  form.querySelector("#report-draft-status").textContent = dirty ? "有未保存的修订，请先保存再导出。" : "";
+  const status = form.querySelector("#report-draft-status");
+  if (status.dataset.dirty !== String(dirty)) {
+    status.dataset.dirty = String(dirty);
+    status.textContent = dirty ? "有未保存的修订，请先保存再导出。" : "当前版本已保存";
+  }
   for (const link of form.closest("#report-editor").querySelectorAll("[data-draft-export]")) {
     if (dirty) {
       link.removeAttribute("href");
@@ -1036,6 +1361,7 @@ function wireReader(position) {
 
 function setManuscript(data) {
   state.manuscript = data;
+  if (state.pdfExplicit && !pdfFiles().some(file => String(file.id) === String(state.fileId))) state.pdfExplicit = false;
   const file = currentPdf();
   if (file) {
     if (String(state.fileId) !== String(file.id)) { state.page = 1; endWordMode(); }
@@ -1169,6 +1495,7 @@ async function route() {
   const hash = location.hash.slice(1) || "overview";
   const [path, rawQuery = ""] = hash.split("?");
   const [routeName, rawId, tab] = path.split("/");
+  const previousRoute = state.route;
   state.route = ["library", "deadlines", "settings"].includes(routeName) ? routeName : routeName === "manuscript" && rawId ? "manuscript" : "overview";
   let id;
   if (state.route === "manuscript") {
@@ -1178,10 +1505,11 @@ async function route() {
   if (state.route === "library") state.filter = new URLSearchParams(rawQuery).get("filter") || "all";
   if (state.route !== "manuscript") endWordMode();
   if (state.route === "manuscript") {
-    if (String(state.manuscript?.id) !== id) {
+    if (previousRoute !== "manuscript" || String(state.manuscript?.id) !== id) {
       state.fileId = "";
+      state.pdfExplicit = false;
       state.page = 1;
-      state.zoom = 100;
+      state.zoom = state.preferences.pdf_zoom;
       state.annotationId = "";
       state.issueFilter = "all";
       endWordMode();
@@ -1217,9 +1545,9 @@ async function route() {
     if (ticket === routeTicket) {
       renderMain();
       if (state.route === "settings") {
-        const section = new URLSearchParams(rawQuery).get("section");
-        if (section === "inbox") document.querySelector("#inbox-settings")?.focus();
-        if (section === "mail") document.querySelector("#mail-settings")?.focus();
+        main.inert = false;
+        focusSettingsSection(new URLSearchParams(rawQuery).get("section"));
+        refreshWorkspace();
         scheduleMailStatus();
       }
       schedulePoll();
@@ -1318,6 +1646,7 @@ async function pollJob(jobId) {
     const job = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
     if (ticket !== routeTicket || state.route !== "manuscript") return;
     if (!activeStates.has(job.state)) {
+      void refreshWorkspace();
       await refreshDetail();
       if (job.state === "completed") toastMessage("自动化任务已完成，可以打开翻译或审稿意见。");
     } else {
@@ -1378,15 +1707,17 @@ function submitRow(label) {
 
 function importModal(append = false) {
   const sourceRoute = routeTicket;
+  const manuscriptId = append ? String(state.manuscript.id) : "";
   const endpoint = append ? `${manuscriptAPI()}/files` : "/api/manuscripts";
   const importLabel = append ? "添加到当前稿件" : "导入到稿件库";
   modal(append ? "添加审稿材料" : "导入审稿材料", `<form id="import-form">
     <section class="inbox-picker" aria-labelledby="inbox-title"><div class="inbox-picker-head"><div><h3 id="inbox-title">从 PDF 收件夹选择</h3><p id="inbox-picker-path" class="hint inbox-path"></p></div><div class="actions"><button id="inbox-refresh" type="button" class="button">${icon("retry", 16)}刷新列表</button><a id="inbox-setup-link" class="text-button" href="#settings?section=inbox">设置路径</a></div></div><label id="inbox-search-field" class="field search-field" hidden>${icon("search", 17)}<input id="inbox-search" type="search" maxlength="150" aria-label="按文件名搜索 PDF" placeholder="按文件名搜索 PDF"></label><p id="inbox-picker-status" class="hint" role="status"></p><div id="inbox-picker-list" class="inbox-file-list" hidden></div><div class="inbox-selected" id="inbox-selected" hidden><span class="hint" id="inbox-selected-count" role="status"></span><button id="inbox-clear" type="button" class="text-button">清除所选</button></div></section>
     <label class="dropzone import-dropzone" id="dropzone">${icon("upload", 20)}<span><strong>拖放或选择其他文件</strong><span class="hint">PDF、Word、ZIP、EML、HTML、TXT 和补充材料</span></span><input id="upload-input" type="file" multiple aria-label="选择审稿材料"></label>
-    <ul class="upload-list" id="upload-list"></ul>
+    <div id="import-candidates" hidden><p class="hint spaced">勾选要导入的文件。可为每个文件指定主稿、补充材料或附件。</p><ul class="upload-list" id="upload-list"></ul></div>
     <label class="form-field spaced">粘贴审稿通知（可选）<textarea name="notification_text" rows="4" placeholder="粘贴期刊邮件或系统通知。可保留邮件主题、稿件编号及截止日期。" aria-describedby="notification-hint"></textarea><span class="control-hint" id="notification-hint">可随 PDF 一并导入，也可只导入通知，稍后补充稿件。</span></label>
-    ${append ? "" : `<details class="spaced small"><summary>手动填写稿件信息（可选）</summary><div class="form-grid spaced">${formRow("稿件标题", "title", "", 'maxlength="500"', true)}${formRow("期刊", "journal", "", 'maxlength="250"')}<label class="form-field">截止日期<input type="date" name="due_date"></label>${manuscriptAuthorFields()}</div></details>`}
+    ${append ? "" : `<details class="spaced small"><summary>手动填写稿件信息（可选）</summary><div class="form-grid spaced">${formRow("稿件标题", "title", "", 'maxlength="500"', true)}${formRow("期刊", "journal", "", 'maxlength="250"')}${formRow("稿件编号", "manuscript_number", "", 'maxlength="120"')}<label class="form-field">截止日期<input type="date" name="due_date"></label>${manuscriptAuthorFields()}</div></details>`}
     <p id="notification-analysis-hint" class="hint spaced" role="status" hidden></p>
+    <section id="import-preview" class="inbox-picker spaced" aria-labelledby="import-preview-title" hidden><h3 id="import-preview-title" tabindex="-1">确认材料与版本</h3><div id="import-preview-content" class="settings-stack"></div></section>
     <div class="form-actions"><button type="submit" id="import-local" class="button primary">${importLabel}</button><button type="submit" id="import-ai" class="button primary" aria-describedby="notification-analysis-hint" hidden>${icon("spark", 16)}AI 识别并导入</button>${button("取消", "dialog-close")}</div>
     <p id="import-progress" class="notice spaced" role="status" hidden></p><p class="notice error spaced" data-form-error hidden></p></form>`);
   const form = document.querySelector("#import-form");
@@ -1402,19 +1733,26 @@ function importModal(append = false) {
   const aiImport = form.querySelector("#import-ai");
   const analysisHint = form.querySelector("#notification-analysis-hint");
   const importProgress = form.querySelector("#import-progress");
+  const previewPanel = form.querySelector("#import-preview");
+  const uploadList = form.querySelector("#upload-list");
   const closeButtons = [...dialog.querySelectorAll('[data-action="dialog-close"]')];
-  const inboxTokens = new Set();
+  const inboxPicked = new Map();
+  const uploads = new Map();
+  let listedFiles = new Map();
   let notificationModel;
   let inboxRequest = 0;
   let searchTimer;
-  let selected = [];
+  let nextUpload = 0;
+  let initialPreview;
+  let checkedPreview;
+  let previewTarget = "";
 
   function updateNotificationActions() {
     const hasNotice = Boolean(form.elements.notification_text.value.trim());
     const canAnalyze = Boolean(hasNotice && notificationModel?.supports_notification_analysis && notificationModel.model && notificationModel.base_url);
     aiImport.hidden = !canAnalyze;
     localImport.classList.toggle("primary", !canAnalyze);
-    localImport.textContent = canAnalyze ? "本地解析并导入" : importLabel;
+    localImport.textContent = initialPreview ? (append ? "确认添加材料" : "确认导入") : canAnalyze ? "本地解析并导入" : importLabel;
     analysisHint.hidden = !hasNotice || notificationModel === undefined;
     if (!hasNotice) return;
     if (!canAnalyze) {
@@ -1430,6 +1768,17 @@ function importModal(append = false) {
   }
 
   form.elements.notification_text.addEventListener("input", updateNotificationActions);
+  function invalidatePreview() {
+    if (!initialPreview) return;
+    initialPreview = checkedPreview = undefined;
+    previewTarget = "";
+    previewPanel.hidden = true;
+    updateNotificationActions();
+  }
+
+  form.addEventListener("input", event => {
+    if (event.target.name && !previewPanel.contains(event.target)) invalidatePreview();
+  });
   api("/api/settings").then(result => {
     notificationModel = result;
     updateNotificationActions();
@@ -1458,36 +1807,44 @@ function importModal(append = false) {
       inboxStatus.textContent = files.length
         ? (data.truncated ? `显示最新的 ${files.length} 个 PDF，可按文件名搜索。` : `${files.length} 个 PDF，可勾选同一稿件的相关文件。`)
         : query ? "没有符合搜索条件的 PDF。" : "收件夹里暂无 PDF。可将下载的 PDF 放入后刷新。";
-      if (!query && !data.truncated) {
+      listedFiles = new Map(files.map(file => [String(file.token), file]));
+      if (!query && !data.truncated && form.getAttribute("aria-busy") !== "true") {
         const available = new Set(files.map(file => file.token));
-        for (const token of inboxTokens) if (!available.has(token)) inboxTokens.delete(token);
-        updateInboxSelection();
+        for (const token of inboxPicked.keys()) {
+          if (available.has(token)) continue;
+          inboxPicked.delete(token);
+          invalidatePreview();
+        }
+        drawCandidates();
       }
-      inbox.innerHTML = files.map(file => `<label class="inbox-file"><input type="checkbox" value="${html(file.token)}"${inboxTokens.has(file.token) ? " checked" : ""}><span><strong>${html(file.name)}</strong><small>${html([formattedBytes(file.size), formatDateTime(file.modified_at)].filter(Boolean).join(" · "))}</small></span></label>`).join("");
+      const busy = form.getAttribute("aria-busy") === "true";
+      inbox.innerHTML = files.map(file => `<label class="inbox-file"><input type="checkbox" value="${html(file.token)}"${inboxPicked.has(file.token) ? " checked" : ""}${busy ? ' data-import-disabled disabled' : ""}><span><strong>${html(file.name)}</strong><small>${html([formattedBytes(file.size), formatDateTime(file.modified_at)].filter(Boolean).join(" · "))}</small></span></label>`).join("");
     } catch (error) {
       if (sequence !== inboxRequest) return;
       inbox.hidden = true;
       inbox.textContent = "";
       inboxStatus.textContent = `读取收件夹失败。${error.message}`;
     } finally {
-      if (sequence === inboxRequest) refresh.disabled = false;
+      if (sequence === inboxRequest) {
+        const busy = form.getAttribute("aria-busy") === "true";
+        refresh.disabled = busy;
+        if (busy) refresh.setAttribute("data-import-disabled", "");
+      }
     }
   }
 
-  function updateInboxSelection() {
-    selectedStatus.hidden = inboxTokens.size === 0;
-    selectedStatus.querySelector("#inbox-selected-count").textContent = `已选 ${inboxTokens.size} 个收件夹 PDF`;
-  }
-
   inbox.addEventListener("change", event => {
-    if (event.target.checked) inboxTokens.add(event.target.value);
-    else inboxTokens.delete(event.target.value);
-    updateInboxSelection();
+    const token = event.target.value;
+    if (event.target.checked && listedFiles.has(token)) inboxPicked.set(token, {file: listedFiles.get(token), role: "auto"});
+    else inboxPicked.delete(token);
+    invalidatePreview();
+    drawCandidates();
   });
   form.querySelector("#inbox-clear").addEventListener("click", () => {
-    inboxTokens.clear();
+    inboxPicked.clear();
     for (const checkbox of inbox.querySelectorAll("input:checked")) checkbox.checked = false;
-    updateInboxSelection();
+    invalidatePreview();
+    drawCandidates();
   });
   refresh.addEventListener("click", () => { clearTimeout(searchTimer); loadInbox(); });
   search.addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadInbox, 230); });
@@ -1501,55 +1858,172 @@ function importModal(append = false) {
     }
   });
   loadInbox();
-  const draw = () => {
-    document.querySelector("#upload-list").innerHTML = selected.map((file, index) => `<li><span>${html(file.name)} <span class="muted">${html(formattedBytes(file.size))}</span></span><button type="button" data-remove="${index}" class="icon-button" aria-label="${html(`移除 ${file.name}`)}">${icon("close", 15)}</button></li>`).join("");
-  };
+
+  function drawCandidates() {
+    selectedStatus.hidden = inboxPicked.size === 0;
+    selectedStatus.querySelector("#inbox-selected-count").textContent = `已选 ${inboxPicked.size} 个收件夹 PDF`;
+    form.querySelector("#import-candidates").hidden = !inboxPicked.size && !uploads.size;
+    const row = (key, candidate, source) => {
+      const {file, role, included} = candidate;
+      const picked = source === "inbox" || included;
+      const name = `<span><strong>${html(file.name)}</strong> <small class="muted">${html(source === "inbox" ? "收件夹" : formattedBytes(file.size))}</small></span>`;
+      const pick = source === "upload" ? `<label class="check"><input type="checkbox" data-upload-check="${key}"${picked ? " checked" : ""}>${name}</label>` : name;
+      const remove = source === "upload" ? `<button type="button" data-remove="${key}" class="icon-button" aria-label="${html(`移除 ${file.name}`)}">${icon("close", 15)}</button>` : "";
+      return `<li class="file-row">${pick}<div class="actions"><select aria-label="${html(`${file.name} 的材料用途`)}" data-role-source="${source}" data-role-key="${html(key)}"${picked ? "" : " disabled"}>${options(materialRoles, role)}</select>${remove}</div></li>`;
+    };
+    uploadList.innerHTML = [...uploads].map(([key, candidate]) => row(key, candidate, "upload")).concat(
+      [...inboxPicked].map(([key, candidate]) => row(key, candidate, "inbox")),
+    ).join("");
+  }
+
   const add = extra => {
+    let changed = false;
     for (const file of extra) {
-      if (!selected.some(item => item.name === file.name && item.size === file.size && item.lastModified === file.lastModified)) selected.push(file);
+      if ([...uploads.values()].some(item => item.file.name === file.name && item.file.size === file.size && item.file.lastModified === file.lastModified)) continue;
+      uploads.set(String(nextUpload++), {file, role: "auto", included: true});
+      changed = true;
     }
-    draw();
+    if (changed) { invalidatePreview(); drawCandidates(); }
   };
   input.addEventListener("change", () => { add(input.files); input.value = ""; });
   drop.addEventListener("dragover", event => { event.preventDefault(); drop.classList.add("dragover"); });
   drop.addEventListener("dragleave", () => drop.classList.remove("dragover"));
-  drop.addEventListener("drop", event => { event.preventDefault(); drop.classList.remove("dragover"); add(event.dataTransfer.files); });
-  form.addEventListener("click", event => {
-    const remove = event.target.closest("[data-remove]");
-    if (remove) { selected.splice(Number(remove.dataset.remove), 1); draw(); }
+  drop.addEventListener("drop", event => {
+    event.preventDefault();
+    drop.classList.remove("dragover");
+    if (form.getAttribute("aria-busy") !== "true") add(event.dataTransfer.files);
   });
-  form.addEventListener("submit", event => handleForm(event, async () => {
-    const fields = new FormData(form);
-    const notification = String(fields.get("notification_text") || "");
-    const hasNotification = Boolean(notification.trim());
-    const hasTitle = !append && Boolean(String(fields.get("title") || "").trim());
-    if (!selected.length && !hasNotification && !inboxTokens.size && !hasTitle) {
-      throw new Error(append ? "请选择文件，或粘贴审稿通知。" : "请选择文件、粘贴审稿通知，或填写稿件标题。");
+  uploadList.addEventListener("click", event => {
+    const remove = event.target.closest("[data-remove]");
+    if (!remove) return;
+    uploads.delete(remove.dataset.remove);
+    invalidatePreview();
+    drawCandidates();
+  });
+  uploadList.addEventListener("change", event => {
+    const control = event.target;
+    if (control.hasAttribute("data-upload-check")) {
+      const candidate = uploads.get(control.dataset.uploadCheck);
+      candidate.included = control.checked;
+      control.closest("li").querySelector("select").disabled = !control.checked;
+    } else {
+      const choices = control.dataset.roleSource === "upload" ? uploads : inboxPicked;
+      choices.get(control.dataset.roleKey).role = control.value;
     }
+    invalidatePreview();
+  });
+  function importBody(fields) {
     const body = new FormData();
-    for (const file of selected) body.append("files", file, file.name);
-    if (inboxTokens.size) body.append("inbox_selection", JSON.stringify([...inboxTokens]));
-    if (hasNotification) body.append("notification_text", notification);
-    const analyze = hasNotification && event.submitter === aiImport && !aiImport.hidden;
-    if (analyze) {
-      body.append("analyze_notification", "true");
-      if (notificationModel.is_remote) body.append("allow_notification_remote", "true");
+    const roles = {};
+    const selected = [...uploads.values()].filter(candidate => candidate.included);
+    selected.forEach(({file, role}, index) => {
+      body.append("files", file, file.name);
+      if (role !== "auto") roles[`upload:${index}`] = role;
+    });
+    if (inboxPicked.size) {
+      body.append("inbox_selection", JSON.stringify([...inboxPicked.keys()]));
+      for (const [token, {role}] of inboxPicked) if (role !== "auto") roles[`inbox:${token}`] = role;
     }
+    if (Object.keys(roles).length) body.append("attachment_roles", JSON.stringify(roles));
+    const notification = String(fields.get("notification_text") || "");
+    if (notification.trim()) body.append("notification_text", notification);
     if (!append) {
       fields.delete("notification_text");
       const metadata = Object.fromEntries([...fields].filter(([, value]) => String(value).trim()));
       body.append("metadata", JSON.stringify(metadata));
     }
-    const controls = [localImport, aiImport, ...closeButtons];
-    const setBusy = busy => {
-      for (const control of controls) control.disabled = busy;
-      form.setAttribute("aria-busy", String(busy));
-      importProgress.hidden = !busy;
-    };
-    importProgress.textContent = analyze ? "正在识别审稿通知并导入材料…" : "正在导入材料…";
+    return body;
+  }
+
+  const matchOptions = result => result?.matches?.length ? result.matches : result?.match ? [result.match] : [];
+  const hasLineage = result => (result.files || []).some(file => file.previous_file_id || file.previous_files?.length);
+
+  function showPreview(chosen) {
+    const matches = append ? [] : matchOptions(initialPreview);
+    const label = item => [item.title || "未命名稿件", item.manuscript_number, item.journal].filter(Boolean).join(" · ");
+    const association = matches.length ? `<label class="form-field">导入到<select id="import-target" required>${option("", "请选择关联方式", chosen)}${matches.map(item => option(item.id, label(item), chosen)).join("")}${option("__new__", "新建独立稿件", chosen)}</select><span class="control-hint">请选择已有记录来保留审稿历史，或建立独立记录。</span></label>` : "";
+    const files = checkedPreview.files || [];
+    const rows = files.map(file => {
+      const role = materialLabel(file);
+      const prior = file.previous_files || [];
+      const previous = file.previous_file_name ? `<small class="muted">前一版 · ${html(file.previous_file_name)}</small>` : "";
+      const choices = !file.previous_file_id && prior.length
+        ? `<label class="form-field">关联前一版<select data-previous-key="${html(file.key)}">${option("", "暂不指定", "")}${prior.map(item => option(item.id, [revisionLabel(item.revision), item.name].filter(Boolean).join(" · "), "")).join("")}</select></label>`
+        : "";
+      return `<li><span><strong>${html(file.name)}</strong>${role ? ` <small class="muted">${html(role)}</small>` : ""}</span><div class="actions" data-preview-history${chosen === "__new__" ? " hidden" : ""}>${previous}${choices}</div></li>`;
+    }).join("");
+    const warnings = (checkedPreview.warnings || []).map(warning => typeof warning === "string" ? warning : warning.message).filter(Boolean);
+    previewPanel.querySelector("#import-preview-content").innerHTML = `${association}${rows ? `<ul class="upload-list">${rows}</ul>` : ""}${warnings.map(warning => `<p class="hint">${html(warning)}</p>`).join("")}`;
+    previewPanel.hidden = false;
+    previewPanel.querySelector("h3").focus();
+    updateNotificationActions();
+  }
+
+  previewPanel.addEventListener("change", event => {
+    if (event.target.id !== "import-target") return;
+    const independent = event.target.value === "__new__";
+    for (const details of previewPanel.querySelectorAll("[data-preview-history]")) details.hidden = independent;
+  });
+
+  function setBusy(busy) {
+    form.setAttribute("aria-busy", String(busy));
+    importProgress.hidden = !busy;
+    const controls = [...form.querySelectorAll("input, select, textarea, button"), ...closeButtons];
+    for (const control of controls) {
+      if (busy && !control.disabled) {
+        control.setAttribute("data-import-disabled", "");
+        control.disabled = true;
+      } else if (!busy && control.hasAttribute("data-import-disabled")) {
+        control.removeAttribute("data-import-disabled");
+        control.disabled = false;
+      }
+    }
+  }
+
+  form.addEventListener("submit", event => handleForm(event, async () => {
+    const fields = new FormData(form);
+    const body = importBody(fields);
+    const analyze = body.has("notification_text") && event.submitter === aiImport && !aiImport.hidden;
+    if (!body.has("files") && !body.has("notification_text") && !inboxPicked.size && !String(fields.get("title") || "").trim()) {
+      throw new Error(append ? "请选择文件，或粘贴审稿通知。" : "请选择文件、粘贴审稿通知，或填写稿件标题。");
+    }
+    const choice = previewPanel.querySelector("#import-target")?.value || "";
+    if (initialPreview && !append && matchOptions(initialPreview).length && !choice) {
+      throw new Error("请选择关联到已有稿件，或新建独立稿件。");
+    }
+    const target = append ? manuscriptId : choice === "__new__" ? "" : choice;
     setBusy(true);
     let result;
     try {
+      const first = !initialPreview;
+      if (first || target && target !== previewTarget) {
+        importProgress.textContent = "正在识别材料用途和修订版本…";
+        if (target) body.set("manuscript_id", target);
+        const result = await api("/api/import/preview", {method: "POST", body});
+        body.delete("manuscript_id");
+        if (!form.isConnected) return;
+        checkedPreview = result;
+        previewTarget = target || String(result.match?.id || "");
+        if (first) initialPreview = result;
+        const reviewPreview = first && ((result.warnings || []).length || matchOptions(result).length ||
+          (result.files || []).some(file => file.revision > 0 || file.role === "supplement"));
+        if (reviewPreview || hasLineage(result) || !first) {
+          showPreview(choice);
+          return;
+        }
+      }
+      if (target && !append) body.set("confirmed_match_id", target);
+      if (target) {
+        const selected = [...previewPanel.querySelectorAll("[data-previous-key]")].filter(select => select.value);
+        if (selected.length) body.set("previous_file_ids", JSON.stringify(Object.fromEntries(
+          selected.map(select => [select.dataset.previousKey, select.value]),
+        )));
+      }
+      if (analyze) {
+        body.set("analyze_notification", "true");
+        if (notificationModel.is_remote) body.set("allow_notification_remote", "true");
+      }
+      importProgress.textContent = analyze ? "正在识别审稿通知并导入材料…" : "正在导入材料…";
       result = await api(endpoint, {method: "POST", body});
     } finally {
       setBusy(false);
@@ -1790,17 +2264,63 @@ async function workflowModal(mode, translationScope = "front_matter") {
   const translate = mode === "translate" || mode === "full";
   const review = mode === "review" || mode === "full";
   const name = modeNames[mode];
+  const eligibleById = new Map(eligible.map(file => [String(file.id), file]));
+  const active = eligibleById.get(String(state.fileId));
+  const explicitMain = state.pdfExplicit && active && !["supplement", "attachment"].includes(active.role);
+  const defaultFile = explicitMain ? active : latestMainFile(eligible) || active || eligible[0];
+  const fileLabel = file => [file.name, materialLabel(file), `${file.page_count} 页`].filter(Boolean).join(" · ");
   const translationFields = translate ? `<label class="form-field">翻译范围<select name="translation_scope">${options(translationScopeNames, translationScope)}</select></label>${formRow("译文语言", "language", "简体中文", 'required maxlength="40"')}` : "";
-  modal(`运行${name}`, `<form id="workflow-form"><p class="hint">${html(config.model)} · ${config.is_remote ? "远程服务" : "本机端点"}</p><div class="form-grid spaced"><label class="form-field wide">处理文件<select name="file_id">${eligible.map(file => option(file.id, `${file.name} (${file.page_count} 页)`, state.fileId || eligible[0].id)).join("")}</select></label>${translationFields}${review ? `<label class="form-field">审稿模板<select id="job-template" name="template">${options(templateNames, "journal")}</select></label>${formRow("审稿意见语言", "review_language", "English", 'required maxlength="40"', !translate)}` : ""}<label class="check wide"><input type="checkbox" name="allow_ai" required>我已确认期刊允许对该稿件使用所选 AI 服务。</label>${config.is_remote ? '<label class="check wide"><input type="checkbox" name="allow_remote" required>我同意将本次处理所需的稿件文本和信息发送到已配置的远程端点。</label>' : ""}</div>${submitRow(`开始${name}`)}</form>`);
+  modal(`运行${name}`, `<form id="workflow-form"><p class="hint">${html(config.model)} · ${config.is_remote ? "远程服务" : "本机端点"}</p><div class="form-grid spaced"><label class="form-field wide">处理文件<select name="file_id">${eligible.map(file => option(file.id, fileLabel(file), defaultFile.id)).join("")}</select></label>${translationFields}${review ? `<label class="form-field">审稿模板<select id="job-template" name="template">${options(templateNames, "journal")}</select></label>${formRow("审稿意见语言", "review_language", "English", 'required maxlength="40"', !translate)}<div class="settings-stack wide" id="workflow-materials" hidden></div>` : ""}<label class="check wide"><input type="checkbox" name="allow_ai" required>我已确认期刊允许对该稿件使用所选 AI 服务。</label>${config.is_remote ? '<label class="check wide"><input type="checkbox" name="allow_remote" required><span id="workflow-remote-consent"></span></label>' : ""}</div>${submitRow(`开始${name}`)}</form>`);
   const form = dialog.querySelector("form");
+  const choice = form.elements.file_id;
+  const materials = form.querySelector("#workflow-materials");
+  const remoteConsent = form.querySelector("#workflow-remote-consent");
+
+  function updateConsent() {
+    if (!remoteConsent) return;
+    const input = form.elements.allow_remote;
+    const primary = eligibleById.get(choice.value);
+    const previous = form.elements.compare_previous?.checked ? eligibleById.get(String(primary.previous_file_id)) : null;
+    const support = [...form.querySelectorAll('[name="context_file_id"]:checked')].map(control => eligibleById.get(control.value));
+    const names = [primary, previous, ...support].filter(Boolean).map(file => file.name).join("、");
+    remoteConsent.textContent = `我同意将 ${names} 的本次处理所需文本和信息发送到已配置的远程端点。`;
+    input.checked = false;
+  }
+
+  function updateReviewMaterials() {
+    if (materials) {
+      const primary = eligibleById.get(choice.value);
+      const previous = eligibleById.get(String(primary.previous_file_id));
+      const comparable = previous && previous.id !== primary.id;
+      const context = eligible.filter(file => file.id !== primary.id && file.id !== previous?.id && file.role !== "main");
+      const compare = comparable ? `<div class="notice"><label class="check"><input type="checkbox" name="compare_previous" checked><span>同时与前一版比较<br><small>${html(fileLabel(previous))}</small></span></label></div>` : "";
+      const supporting = context.length ? `<details class="small"><summary>选择审稿辅助材料（可选）</summary><div class="settings-stack spaced"><p class="hint">最多选 8 份，例如回复信或补充材料。</p>${context.map(file => `<label class="check"><input type="checkbox" name="context_file_id" value="${html(file.id)}">${html(fileLabel(file))}</label>`).join("")}</div></details>` : "";
+      materials.innerHTML = compare + supporting;
+      materials.hidden = !compare && !supporting;
+    }
+    updateConsent();
+  }
+
+  choice.addEventListener("change", updateReviewMaterials);
+  materials?.addEventListener("change", updateConsent);
+  updateReviewMaterials();
   form.querySelector("#job-template")?.addEventListener("change", event => {
     form.elements.review_language.value = event.target.value === "zh" ? "简体中文" : "English";
   });
   form.addEventListener("submit", event => handleForm(event, async () => {
-    const fields = Object.fromEntries(new FormData(form));
+    const selected = new FormData(form);
+    const context = selected.getAll("context_file_id");
+    if (context.length > 8) throw new Error("最多选择 8 份审稿辅助材料。");
+    selected.delete("context_file_id");
+    const fields = Object.fromEntries(selected);
     const body = {...fields, mode, allow_ai: Boolean(fields.allow_ai), allow_remote: Boolean(fields.allow_remote)};
+    if (review) {
+      body.compare_previous = Boolean(fields.compare_previous);
+      body.context_file_ids = context;
+    }
     if (review && !translate) body.language = body.review_language;
     const job = await api(path, {method: "POST", body});
+    void refreshWorkspace();
     if (ticket === routeTicket) {
       state.manuscript.jobs = [job, ...(state.manuscript.jobs || [])];
       renderJobs();
@@ -1935,7 +2455,17 @@ async function testProvider() {
 
 const actionHandlers = {
   import: () => importModal(),
-  "jump-mail-settings": () => document.querySelector("#mail-settings")?.focus(),
+  "jump-settings": control => focusSettingsSection(control.dataset.section),
+  "workspace-refresh": () => refreshWorkspace(),
+  "workspace-pick-directory": pickWorkspaceDirectory,
+  "workspace-cancel": async control => {
+    control.disabled = true;
+    try {
+      await changeWorkspace("/api/workspace/cancel", undefined, "已取消待生效的稿件库切换。");
+    } finally {
+      control.disabled = false;
+    }
+  },
   "dialog-close": () => dialog.close(),
   "calendar-prev": () => { state.calendar = new Date(state.calendar.getFullYear(), state.calendar.getMonth() - 1, 1); state.selectedDate = ""; updateCalendar(); },
   "calendar-next": () => { state.calendar = new Date(state.calendar.getFullYear(), state.calendar.getMonth() + 1, 1); state.selectedDate = ""; updateCalendar(); },
@@ -1944,13 +2474,14 @@ const actionHandlers = {
   "edit-metadata": () => metadataModal(),
   "extract-metadata": () => metadataModal(true),
   "add-files": () => importModal(true),
-  "open-pdf": control => { state.fileId = control.dataset.id; state.page = 1; state.annotationId = ""; location.hash = manuscriptURL(state.manuscript.id); },
+  "open-pdf": control => { state.fileId = control.dataset.id; state.pdfExplicit = true; state.page = 1; state.annotationId = ""; location.hash = manuscriptURL(state.manuscript.id); },
   "open-text": control => textModal(files().find(file => String(file.id) === control.dataset.id), Number(control.dataset.page) || 1),
   "page-prev": () => setPage(state.page - 1),
   "page-next": () => setPage(state.page + 1),
   "page-text": () => textModal(currentPdf(), state.page),
   "zoom-out": () => { state.zoom = Math.max(40, state.zoom - 20); renderPane(); },
   "zoom-in": () => { state.zoom = Math.min(220, state.zoom + 20); renderPane(); },
+  "reader-expand": () => { state.readerExpanded = !state.readerExpanded; renderPane(); document.querySelector(".reader-expand")?.focus({preventScroll: true}); },
   "mark-toggle": () => { state.marking = !state.marking; endWordMode(); renderPane(); },
   "word-mode": toggleWordMode,
   "clear-selection": clearWordSelection,
@@ -1961,6 +2492,13 @@ const actionHandlers = {
   "start-translate-full": () => workflowModal("translate", "full"),
   "start-review": () => workflowModal("review"),
   "create-report": createReportModal,
+  "report-focus": toggleReportFocus,
+  "report-open-editor": () => {
+    const details = document.querySelector("#report-editor-toggle");
+    if (!details) return;
+    details.open = true;
+    toggleReportFocus(details.querySelector('[data-action="report-focus"]'));
+  },
   "complete-review": completeReviewModal,
   "view-final-review": viewFinalReview,
   "review-candidates-retry": async () => { if (state.artifact) { await loadReviewCandidates(state.artifact.id); renderPane(); } },
@@ -1981,6 +2519,7 @@ const actionHandlers = {
     control.disabled = true;
     try {
       const job = await api(`/api/jobs/${encodeURIComponent(control.dataset.id)}/cancel`, {method: "POST"});
+      void refreshWorkspace();
       if (ticket !== routeTicket) return;
       state.manuscript.jobs = state.manuscript.jobs.map(item => String(item.id) === String(job.id) ? job : item);
       renderJobs();
@@ -1995,6 +2534,11 @@ document.addEventListener("click", async event => {
   const control = event.target.closest("[data-action]");
   if (!control || control.disabled) return;
   const action = control.dataset.action;
+  if (action === "workspace-settings-link" && state.route === "settings" && document.querySelector("#workspace-settings")) {
+    event.preventDefault();
+    focusSettingsSection("workspace");
+    return;
+  }
   try {
     if (["issue-select", "issue-edit", "issue-delete"].includes(action)) {
       const issue = state.manuscript?.annotations?.find(item => String(item.id) === control.dataset.id);
@@ -2030,9 +2574,13 @@ document.addEventListener("change", async event => {
   try {
     if (field.id === "library-filter") { state.filter = field.value; updateLibrary(); }
     if (field.id === "library-sort") { state.sort = field.value; updateLibrary(); }
+    if (field.form?.id === "workspace-location-form" && field.name === "action") {
+      field.form.querySelector("#workspace-action-hint").textContent = workspaceOperationHints[field.value] || "";
+    }
     if (field.id === "reader-file") {
       endWordMode();
       state.fileId = field.value;
+      state.pdfExplicit = true;
       setPage(1);
       document.getElementById(field.id)?.focus({preventScroll: true});
     }
@@ -2087,6 +2635,35 @@ document.addEventListener("submit", event => {
   const form = event.target;
   if (form.id === "review-compose") handleForm(event, composeReview);
   if (form.id === "mail-settings-form") handleForm(event, () => saveMailSettings(form));
+  if (form.id === "workspace-location-form") handleForm(event, async () => {
+    const path = form.elements.path.value.trim();
+    if (!path) throw new Error("请输入目标稿件库的完整路径。");
+    await changeWorkspace("/api/workspace/location", {path, action: form.elements.action.value}, "新位置已保存。关闭并重新打开 ReviewDesk 后生效。");
+  });
+  if (form.id === "workspace-import-form") handleForm(event, async () => {
+    const path = form.elements.path.value.trim();
+    if (!path) throw new Error("请输入恢复目录的完整路径。");
+    const data = new FormData(form);
+    data.set("path", path);
+    await changeWorkspace("/api/workspace/import", data, "备份已恢复。关闭并重新打开 ReviewDesk 后使用恢复的稿件库。");
+    form.reset();
+  });
+  if (form.id === "preferences-form") handleForm(event, async () => {
+    const fields = form.elements;
+    const preferences = await api("/api/preferences", {method: "PUT", body: {
+      landing: fields.landing.value,
+      pdf_zoom: Number(fields.pdf_zoom.value),
+      show_status_bar: fields.show_status_bar.checked,
+      theme: fields.theme.value,
+      appearance: fields.appearance.value,
+    }});
+    state.preferences = readPreferences(preferences);
+    applyAppearance();
+    state.preferencesError = "";
+    form.querySelector("[data-preferences-read-error]")?.remove();
+    paintWorkspaceStatusBar();
+    toastMessage("使用偏好已保存。");
+  });
   if (form.id === "inbox-settings-form") handleForm(event, async () => {
     const path = form.elements.path.value.trim();
     state.inboxSettings = await api("/api/inbox/settings", {method: "PUT", body: {path}});
@@ -2122,7 +2699,13 @@ document.addEventListener("toggle", event => {
 }, true);
 
 document.addEventListener("keydown", event => {
-  if (dialog.open || state.route !== "manuscript" || state.tab !== "pdf") return;
+  if (dialog.open || state.route !== "manuscript") return;
+  if (state.tab === "report" && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "s") {
+    const form = document.querySelector("#report-editor-toggle[open] #report-form");
+    if (form) { event.preventDefault(); form.requestSubmit(); }
+    return;
+  }
+  if (state.tab !== "pdf") return;
   if (event.target.id === "page-number" && event.key === "Enter") { event.preventDefault(); setPage(event.target.value); return; }
   if (event.target.closest("input, textarea, select") || event.altKey || event.ctrlKey || event.metaKey) return;
   if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
@@ -2445,5 +3028,28 @@ document.querySelector(".skip-link").addEventListener("click", event => {
   event.preventDefault();
   main.focus();
 });
-window.addEventListener("hashchange", route);
-route();
+window.addEventListener("pywebviewready", paintNativeWorkspacePickers);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refreshWorkspace();
+});
+
+async function initialize() {
+  applyAppearance();
+  systemAppearance?.addEventListener("change", applyAppearance);
+  refreshWorkspace();
+  try {
+    state.preferences = readPreferences(await api("/api/preferences", {signal: AbortSignal.timeout?.(3_000)}));
+  } catch {
+    state.preferencesError = "暂时无法读取使用偏好，已采用默认设置。";
+  }
+  if (!location.hash && state.preferences.landing !== "overview") {
+    history.replaceState(history.state, "", `#${state.preferences.landing}`);
+  }
+  state.zoom = state.preferences.pdf_zoom;
+  applyAppearance();
+  paintWorkspaceStatusBar();
+  window.addEventListener("hashchange", route);
+  route();
+}
+
+initialize();

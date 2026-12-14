@@ -15,6 +15,7 @@ from uuid import uuid4
 
 import pymupdf as fitz
 
+from . import revisions
 from .mail_source import extract_review_links, validate_review_link
 from .storage_imports import PASTED_NOTIFICATION_NAME, collect_uploads, pdf_front_matter
 
@@ -79,6 +80,9 @@ CREATE TABLE IF NOT EXISTS files (
     page_count INTEGER NOT NULL DEFAULT 0,
     error TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'attachment',
+    revision INTEGER,
+    previous_file_id TEXT REFERENCES files(id) ON DELETE SET NULL,
     UNIQUE (manuscript_id, sha256)
 );
 CREATE TABLE IF NOT EXISTS pages (
@@ -194,7 +198,8 @@ def _agent_fields(values):
 def _automatic_metadata(files, agent_metadata=None):
     priorities = {"invitation": 0, "pdf": 1, "document": 2}
     values, sources = {}, {}
-    ordered = sorted(files, key=lambda file: priorities.get(file.kind, 3))
+    ordered = sorted((file for file in files if file.role != "supplement" or file.kind == "invitation"),
+                     key=lambda file: priorities.get(file.kind, 3))
 
     def fill(fields, source):
         for key, value in fields.items():
@@ -292,6 +297,19 @@ class Storage:
                     if name not in columns:
                         default = "manual" if name == "source" else ""
                         connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} TEXT NOT NULL DEFAULT '{default}'")
+            file_columns = {row["name"] for row in connection.execute("PRAGMA table_info(files)")}
+            for name, definition in (
+                ("role", "TEXT NOT NULL DEFAULT 'attachment'"), ("revision", "INTEGER"),
+                ("previous_file_id", "TEXT REFERENCES files(id) ON DELETE SET NULL"),
+            ):
+                if name not in file_columns:
+                    connection.execute(f"ALTER TABLE files ADD COLUMN {name} {definition}")
+            if "role" not in file_columns:
+                rows = connection.execute("SELECT id, name, kind FROM files").fetchall()
+                connection.executemany(
+                    "UPDATE files SET role = ?, revision = ? WHERE id = ?",
+                    ((*revisions.describe(row["name"], row["kind"]), row["id"]) for row in rows),
+                )
             # Older imports counted encrypted pages before checking the password.
             connection.execute("""
                 UPDATE files SET page_count = 0
@@ -299,6 +317,13 @@ class Storage:
                     SELECT 1 FROM pages WHERE file_id = files.id
                 )
             """)
+            if "previous_file_id" not in file_columns:
+                pending = {}
+                for row in connection.execute("SELECT id, manuscript_id FROM files WHERE revision > 0 AND page_count > 0"):
+                    pending.setdefault(row["manuscript_id"], {})[row["id"]] = row["id"]
+                for manuscript_id, files in pending.items():
+                    identity = {"revised": True, "reference": "", "conflict": False}
+                    self._save_revision_links(connection, self._manuscript(connection, manuscript_id), files, identity, {})
 
     @contextmanager
     def _connect(self, *, write=False):
@@ -338,7 +363,7 @@ class Storage:
                 ) OR EXISTS (
                     SELECT 1 FROM files f WHERE f.manuscript_id = m.id AND f.kind = 'invitation'
                 )) AND NOT EXISTS (
-                    SELECT 1 FROM files f WHERE f.manuscript_id = m.id AND f.kind = 'pdf' AND f.page_count > 0
+                    SELECT 1 FROM files f WHERE f.manuscript_id = m.id AND f.kind = 'pdf' AND f.role = 'main' AND f.page_count > 0
                 ) AS awaiting_pdf
             FROM manuscripts m
             WHERE (? = '' OR m.status = ?)
@@ -384,7 +409,7 @@ class Storage:
             file["kind"] == "invitation" for file in files
         )
         manuscript["awaiting_pdf"] = has_notice and not any(
-            file["kind"] == "pdf" and file["page_count"] > 0 for file in files
+            file["kind"] == "pdf" and file["role"] == "main" and file["page_count"] > 0 for file in files
         )
         manuscript["annotation_count"] = len(annotations)
         manuscript["import_warnings"] = [f"{file['name']} · {message}" for file in files for message in file["error"].splitlines()]
@@ -429,11 +454,64 @@ class Storage:
                 "created_at": row["completed_at"], "updated_at": row["completed_at"],
                 "data": {"markdown": row["markdown"], "recommendation": row["recommendation"]}}
 
+    def _manuscript_files(self, connection, manuscript_id):
+        return [dict(row) for row in connection.execute(
+            "SELECT * FROM files WHERE manuscript_id = ? ORDER BY rowid", (manuscript_id,),
+        )]
+
+    def _revision_matches(self, connection, identity):
+        if not identity["revised"] or identity["conflict"]:
+            return []
+        grouped_files = {}
+        for row in connection.execute("SELECT manuscript_id, name, role FROM files WHERE role = 'main'"):
+            grouped_files.setdefault(row["manuscript_id"], []).append(row)
+        return [dict(record) for record in connection.execute(
+            "SELECT id, title, manuscript_number, journal FROM manuscripts ORDER BY updated_at DESC, id",
+        ) if revisions.matches_record(identity, record, grouped_files.get(record["id"], ()))]
+
+    def import_preview(self, fields, uploads, roles=None, manuscript_id=""):
+        items = collect_uploads(uploads, preview=True)
+        revisions.apply_roles(items, roles or {})
+        identity = revisions.import_identity(items, _fields(fields))
+        with self._connect() as connection:
+            matches = self._revision_matches(connection, identity)
+            match = self._manuscript(connection, manuscript_id) if manuscript_id else (matches[0] if len(matches) == 1 else None)
+            existing = self._manuscript_files(connection, match["id"]) if match else []
+        warnings = []
+        if identity["conflict"] and identity["revised"]:
+            warnings.append("本批材料包含不同的主稿文件名或稿号。请拆分导入，或把回复信、附件等标记为补充材料。")
+        elif len(matches) > 1 and not manuscript_id:
+            warnings.append("此修回稿匹配多条稿件记录，请确认稿件后再关联。")
+        elif identity["revised"] and not match:
+            warnings.append("未找到可确认的旧稿记录，可新建独立稿件，或从已有稿件详情添加材料。")
+        if match and revisions.conflicting_reference(identity, match):
+            warnings.append("新材料中的稿号与目标稿件不一致。请更换目标稿件或新建独立稿件。")
+        files = []
+        for item in items:
+            if item.key == "notice":
+                continue
+            fields = {"key": item.key, "name": item.name, "kind": item.kind, "role": item.role,
+                      "revision": item.revision, "page_count": item.page_count}
+            verified, choices = revisions.predecessors(fields, match, existing, identity, allow_choice=bool(manuscript_id)) if match else ([], [])
+            previous = revisions.suggested_previous(verified)
+            files.append({
+                **fields,
+                "previous_file_id": previous["id"] if previous else None,
+                "previous_file_name": previous["name"] if previous else "",
+                "previous_files": [{key: file[key] for key in ("id", "name", "revision")} for file in choices],
+            })
+            warnings.extend(f"{item.name} · {message}" for message in item.warnings)
+        return {"files": files, "match": {key: match[key] for key in ("id", "title", "manuscript_number", "journal")} if match else None,
+                "matches": matches, "warnings": warnings}
+
     def _write_originals(self, connection, manuscript_id, items, written):
         skipped = 0
+        files = {}
         for item in items:
             digest = hashlib.sha256(item.body).hexdigest()
-            if connection.execute("SELECT 1 FROM files WHERE manuscript_id = ? AND sha256 = ?", (manuscript_id, digest)).fetchone():
+            existing = connection.execute("SELECT id FROM files WHERE manuscript_id = ? AND sha256 = ?", (manuscript_id, digest)).fetchone()
+            if existing:
+                files[item.key] = existing["id"]
                 skipped += 1
                 continue
             file_id = uuid4().hex
@@ -442,11 +520,38 @@ class Storage:
                 written.append(original)
                 stream.write(item.body)
             connection.execute(
-                "INSERT INTO files VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (file_id, manuscript_id, item.name, item.kind, item.mime, len(item.body), digest, item.page_count, "\n".join(item.warnings), _timestamp()),
+                """INSERT INTO files (id, manuscript_id, name, kind, mime, size, sha256,
+                       page_count, error, created_at, role, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (file_id, manuscript_id, item.name, item.kind, item.mime, len(item.body), digest,
+                 item.page_count, "\n".join(item.warnings), _timestamp(), item.role, item.revision),
             )
+            files[item.key] = file_id
             connection.executemany("INSERT INTO pages VALUES (?, ?, ?)", ((file_id, page, text) for page, text in item.pages))
-        return skipped
+        return skipped, files
+
+    def _save_revision_links(self, connection, record, files, identity, choices, *, allow_choice=False):
+        if not identity["revised"] and not choices:
+            return set()
+        if any(key not in files for key in choices):
+            raise ValueError("对照版本与当前文件选择不一致，请重新预览。")
+        stored = self._manuscript_files(connection, record["id"])
+        by_id = {file["id"]: file for file in stored}
+        linked = set()
+        for key, file_id in files.items():
+            current = by_id[file_id]
+            chosen_id = choices.get(key)
+            if current["previous_file_id"] and not chosen_id:
+                continue
+            verified, available = revisions.predecessors(current, record, stored, identity, allow_choice=allow_choice)
+            previous = revisions.suggested_previous(verified)
+            if chosen_id:
+                previous = next((file for file in available if file["id"] == chosen_id), None)
+                if not previous:
+                    raise ValueError("选定的对照主稿已更改、不是更早的版本，或不属于此稿件。请重新预览。")
+            if previous:
+                connection.execute("UPDATE files SET previous_file_id = ? WHERE id = ?", (previous["id"], file_id))
+                linked.add(file_id)
+        return linked
 
     def _save_manuscript(self, connection, manuscript_id, updates, sources):
         updates = {**updates, "metadata_sources": json.dumps(sources, ensure_ascii=False), "updated_at": _timestamp()}
@@ -479,9 +584,15 @@ class Storage:
             return url
         raise KeyError("取稿链接不存在。")
 
-    def create_manuscript(self, fields=None, uploads=(), agent_metadata=None, review_links=()):
+    def create_manuscript(self, fields=None, uploads=(), agent_metadata=None, review_links=(), *,
+                          roles=None, confirmed_match_id="", previous_file_ids=None):
         manual = _fields(fields or {})
         items = collect_uploads(uploads)
+        revisions.apply_roles(items, roles or {})
+        identity = revisions.import_identity(items, manual, _agent_fields(agent_metadata))
+        if confirmed_match_id:
+            return self._add_items(confirmed_match_id, items, agent_metadata, review_links, identity,
+                                   previous_file_ids or {}, confirm_match=True)
         review_links = _import_review_links(items, review_links)
         updates, sources = _automatic_metadata(items, agent_metadata)
         for key, value in manual.items():
@@ -497,7 +608,9 @@ class Storage:
                 connection.execute("INSERT INTO manuscripts (id, created_at, updated_at) VALUES (?, ?, ?)", (manuscript_id, now, now))
                 self._save_manuscript(connection, manuscript_id, updates, sources)
                 self._save_review_links(connection, manuscript_id, review_links)
-                skipped = self._write_originals(connection, manuscript_id, items, written)
+                skipped, files = self._write_originals(connection, manuscript_id, items, written)
+                self._save_revision_links(connection, self._manuscript(connection, manuscript_id),
+                                          files, identity, previous_file_ids or {})
         except BaseException:
             for original in written:
                 original.unlink(missing_ok=True)
@@ -570,7 +683,7 @@ class Storage:
         with self._connect() as connection:
             return bool(connection.execute("""
                 SELECT 1 FROM manuscripts m WHERE m.id = ? AND NOT EXISTS (
-                    SELECT 1 FROM files f WHERE f.manuscript_id = m.id AND f.kind = 'pdf' AND f.page_count > 0
+                    SELECT 1 FROM files f WHERE f.manuscript_id = m.id AND f.kind = 'pdf' AND f.role = 'main' AND f.page_count > 0
                 )
             """, (manuscript_id,)).fetchone())
 
@@ -583,8 +696,8 @@ class Storage:
                     raise KeyError("该 PDF 不属于当前稿件。")
             else:
                 row = connection.execute("""
-                    SELECT * FROM files WHERE manuscript_id = ? AND kind = 'pdf' AND page_count > 0
-                    ORDER BY rowid LIMIT 1
+                    SELECT * FROM files WHERE manuscript_id = ? AND kind = 'pdf' AND role = 'main' AND page_count > 0
+                    ORDER BY revision DESC, rowid DESC LIMIT 1
                 """, (manuscript_id,)).fetchone()
                 file = dict(row) if row else None
         if not file or file["kind"] != "pdf":
@@ -598,9 +711,17 @@ class Storage:
     def add_mail_pdf(self, manuscript_id, name, body):
         return self.add_uploads(manuscript_id, [(name, body)], only_if_missing_pdf=True) is not None
 
-    def add_uploads(self, manuscript_id, uploads, agent_metadata=None, review_links=(), *, only_if_missing_pdf=False):
+    def add_uploads(self, manuscript_id, uploads, agent_metadata=None, review_links=(), *,
+                    only_if_missing_pdf=False, roles=None, previous_file_ids=None):
         items = collect_uploads(uploads)
-        if only_if_missing_pdf and not (len(items) == 1 and items[0].kind == "pdf" and items[0].pages):
+        revisions.apply_roles(items, roles or {})
+        identity = revisions.import_identity(items, suggested=_agent_fields(agent_metadata))
+        return self._add_items(manuscript_id, items, agent_metadata, review_links, identity, previous_file_ids or {},
+                               only_if_missing_pdf=only_if_missing_pdf)
+
+    def _add_items(self, manuscript_id, items, agent_metadata, review_links, identity, previous_file_ids, *,
+                   only_if_missing_pdf=False, confirm_match=False):
+        if only_if_missing_pdf and not (len(items) == 1 and items[0].kind == "pdf" and items[0].role == "main" and items[0].pages):
             return None
         review_links = _import_review_links(items, review_links)
         automatic, automatic_sources = _automatic_metadata(items, agent_metadata)
@@ -608,8 +729,13 @@ class Storage:
         try:
             with self._connect(write=True) as connection:
                 current = self._manuscript(connection, manuscript_id)
+                if identity["revised"] and (identity["conflict"] or revisions.conflicting_reference(identity, current)):
+                    raise ValueError("修回稿中有不同的文件名或稿号，无法加入这条记录。请核对后拆分导入。")
+                if confirm_match and not revisions.matches_record(identity, current, self._manuscript_files(connection, manuscript_id)):
+                    raise ValueError("这条记录与当前修回稿不再匹配，请重新预览后确认。")
                 if only_if_missing_pdf and connection.execute(
-                    "SELECT 1 FROM files WHERE manuscript_id = ? AND kind = 'pdf' AND page_count > 0", (manuscript_id,)
+                    "SELECT 1 FROM files WHERE manuscript_id = ? AND kind = 'pdf' AND role = 'main' AND page_count > 0",
+                    (manuscript_id,),
                 ).fetchone():
                     return None
                 sources = json.loads(current["metadata_sources"])
@@ -628,7 +754,11 @@ class Storage:
                     if missing or fallback_title or inferred_title or pdf_replaces_notice:
                         updates[key] = value
                         sources[key] = automatic_sources[key]
-                skipped = self._write_originals(connection, manuscript_id, items, written)
+                skipped, files = self._write_originals(connection, manuscript_id, items, written)
+                linked = self._save_revision_links(connection, current, files, identity, previous_file_ids, allow_choice=True)
+                if current["status"] == "submitted" and any(original.name in linked for original in written):
+                    updates["status"] = "reviewing"
+                    sources["status"] = "修回稿导入"
                 links_saved = self._save_review_links(connection, manuscript_id, review_links)
                 if written or updates or links_saved:
                     self._save_manuscript(connection, manuscript_id, updates, sources)
@@ -660,6 +790,19 @@ class Storage:
     def get_file(self, file_id):
         with self._connect() as connection:
             return self._file(connection, file_id)
+
+    def get_previous_revision(self, file_id):
+        with self._connect() as connection:
+            current = self._file(connection, file_id)
+            previous_id = current["previous_file_id"]
+            if not previous_id:
+                return None
+            previous = self._file(connection, previous_id)
+            if (previous["manuscript_id"] == current["manuscript_id"] and previous["role"] == "main"
+                    and previous["page_count"] and previous["revision"] is not None
+                    and current["revision"] is not None and previous["revision"] < current["revision"]):
+                return previous
+        return None
 
     def file_path(self, file):
         file_id = file.get("id") if isinstance(file, dict) else self.get_file(file)["id"]

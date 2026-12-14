@@ -6,10 +6,12 @@ import os
 import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
+from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 from threading import Event, RLock
+from tempfile import TemporaryDirectory
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -17,15 +19,19 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFi
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import BaseModel, Field, StrictBool, StrictInt
+from starlette.background import BackgroundTask
 
-from . import __version__, exports, reports, translation, workflow
+from . import __version__, exports, pdf_reading, reports, revision_review, translation, workflow
+from .backup import BackupError
 from .inbox import InboxChanged, PdfInbox
 from .mail_source import extract_review_links
 from .mail_subscription import MailSubscription
 from .state import WorkflowState
 from .storage import MAX_PDF_RENDER_WIDTH, FinalReviewChanged, Storage
-from .storage_imports import pasted_notification
+from .revisions import ROLES
+from .storage_imports import UploadInput, pasted_notification
+from .workspace import Workspace, WorkspaceBusy, WorkspaceUnavailable
 
 
 LOG = logging.getLogger(__name__)
@@ -36,6 +42,7 @@ DEFAULTS = {"provider": "ollama", "base_url": "http://127.0.0.1:11434/v1", "mode
 MAX_UPLOAD = 150 * 1024 ** 2
 HOSTS = {"127.0.0.1", "localhost", "::1"}
 LANGUAGES = re.compile(r"^[\w .()（）\-]{1,40}$")
+WORKSPACE_SWITCH_ROUTES = {"/api/workspace/location", "/api/workspace/import", "/api/workspace/cancel"}
 
 
 class JobRequest(BaseModel):
@@ -45,6 +52,8 @@ class JobRequest(BaseModel):
     review_language: str | None = Field(default=None, pattern=LANGUAGES.pattern, max_length=40)
     translation_scope: Literal["front_matter", "full"] = "front_matter"
     template: Literal["journal", "short", "zh"] = "journal"
+    compare_previous: StrictBool = False
+    context_file_ids: list[str] = Field(default_factory=list, max_length=8)
     allow_ai: StrictBool = False
     allow_remote: StrictBool = False
 
@@ -101,6 +110,19 @@ class ManuscriptMetadataSource(BaseModel):
     file_id: str | None = Field(default=None, min_length=1, max_length=100)
 
 
+class WorkspaceLocation(BaseModel):
+    path: str = Field(min_length=1, max_length=2048)
+    action: Literal["copy", "open", "create"]
+
+
+class Preferences(BaseModel):
+    landing: Literal["overview", "library", "deadlines"] | None = None
+    pdf_zoom: StrictInt | None = Field(default=None, ge=40, le=220, multiple_of=20)
+    show_status_bar: StrictBool | None = None
+    theme: Literal["navy", "teal", "plum", "amber"] | None = None
+    appearance: Literal["system", "light", "dark"] | None = None
+
+
 class Interrupted(Exception):
     pass
 
@@ -124,9 +146,9 @@ class Desk:
         self.executor: ThreadPoolExecutor | None = None
         self.pdf_executor: ThreadPoolExecutor | None = None
 
-    def pdf_call(self, operation, *args):
+    def pdf_call(self, operation, *args, **kwargs):
         # Keep MuPDF calls on one thread, including the initial import extraction.
-        return self.pdf_executor.submit(operation, *args).result()
+        return self.pdf_executor.submit(operation, *args, **kwargs).result()
 
     def settings(self) -> dict:
         with self.lock:
@@ -202,11 +224,13 @@ class Desk:
                 raise KeyError("找不到该稿件的附件")
             if record["kind"] not in {"pdf", "document"} or not record["page_count"]:
                 raise ValueError("请选择有可提取正文的 PDF 或文档附件。")
+            if form.compare_previous or form.context_file_ids:
+                self.review_materials(record, form)
             settings = workflow.validate_settings(self.settings())
             if not settings.get("model"):
                 raise ValueError("请先在模型设置中填写模型名称。")
             if workflow.public_settings(settings).get("is_remote") and not form.allow_remote:
-                raise HTTPException(403, "需要明确授权将本次任务所用的稿件正文发送给所选模型服务。")
+                raise HTTPException(403, "需要明确授权将本次任务所选的稿件及附件正文发送给模型服务。")
             workflow.ChatClient(settings, form.allow_remote)
             try:
                 job = self.state.create_job(manuscript_id, form.file_id, form.mode, settings["model"])
@@ -237,6 +261,57 @@ class Desk:
                     self.state.update_job(job_id, "running", job["progress"], "正在取消，等待当前步骤退出")
             return self.state.job(job_id)
 
+    def review_materials(self, file: dict, form: JobRequest):
+        if form.mode == "translate":
+            raise ValueError("旧稿和补充材料仅用于审稿任务。")
+        previous = self.library.get_previous_revision(file["id"]) if form.compare_previous else None
+        if form.compare_previous and (previous is None or file["kind"] != "pdf" or previous["kind"] != "pdf"
+                                      or previous["manuscript_id"] != file["manuscript_id"]):
+            raise ValueError("该稿件没有可比较的上一版 PDF。请先在材料中确认版本关系。")
+        supporting = []
+        for file_id in dict.fromkeys(form.context_file_ids):
+            item = self.library.get_file(file_id)
+            if (item["manuscript_id"] != file["manuscript_id"] or item["id"] == file["id"]
+                    or item.get("role") not in {"supplement", "attachment"}
+                    or item["kind"] not in {"pdf", "document"} or not item["page_count"]):
+                raise ValueError("请选择当前稿件内带有可读文本的补充材料或附件。")
+            supporting.append(item)
+        return previous, supporting
+
+    def review_source(self, file, check_cancelled):
+        if file["kind"] == "pdf":
+            return self.pdf_call(pdf_reading.read_pdf, self.library.file_path(file), check_cancelled)
+        return self.library.get_pages(file["id"]), {}
+
+    def revision_material_context(self, file, pages, extraction, manuscript, form, check_cancelled):
+        previous, supporting = self.review_materials(file, form)
+        comparison = None
+        if previous:
+            prior_pages, prior_coverage = self.review_source(previous, check_cancelled)
+            comparison = revision_review.compare_versions(prior_pages, pages)
+            comparison.update(previous_file=previous["name"], current_file=file["name"],
+                              previous_text_pages=sum(bool(page["text"]) for page in prior_pages),
+                              previous_total_pages=prior_coverage["total_pages"],
+                              prior_review="")
+            comparison["limited"] |= (
+                comparison["previous_text_pages"] < comparison["previous_total_pages"]
+                or any(not page["text"] for page in pages)
+                or bool(extraction.get("truncated_pages") or extraction.get("unindexed_pages")
+                        or prior_coverage["truncated_pages"])
+            )
+            for completed in manuscript["final_review_history"]:
+                artifact = self.library.final_review_artifact(completed["artifact_id"])
+                if artifact["file_id"] == previous["id"]:
+                    comparison["prior_review"] = exports.author_markdown(artifact["data"]["markdown"])[:2500]
+                    break
+        extras = []
+        for item in supporting:
+            extra_pages, extra_coverage = self.review_source(item, check_cancelled)
+            extras.append({"name": item["name"], "pages": extra_pages,
+                           "total_pages": extra_coverage.get("total_pages", item["page_count"]),
+                           "truncated": bool(extra_coverage.get("truncated_pages"))})
+        return comparison, extras
+
     def run_job(self, job: dict, form: JobRequest, settings: dict, event: Event):
         job_id, manuscript_id, file_id = job["id"], job["manuscript_id"], job["file_id"]
         fraction = 0.0
@@ -255,7 +330,7 @@ class Desk:
             progress(0.01, "正在读取稿件正文")
             file = self.library.get_file(file_id)
             manuscript = self.library.get_manuscript(manuscript_id)
-            pages = self.library.get_pages(file_id)
+            pages, extraction = self.review_source(file, check_cancelled)
             metadata = {key: manuscript.get(key, "") for key in ("title", "journal", "manuscript_number")}
             translating = form.mode in {"translate", "full"}
             translated_front = None
@@ -270,18 +345,23 @@ class Desk:
             run_main = form.mode in {"review", "full"} or form.translation_scope == "full"
             if run_main:
                 mode = "review" if form.mode == "full" and form.translation_scope == "front_matter" else form.mode
+                context = {}
+                if form.compare_previous or form.context_file_ids:
+                    progress(0.14, "正在对照上一版或读取补充材料")
+                    comparison, supporting = self.revision_material_context(file, pages, extraction, manuscript, form, check_cancelled)
+                    context = {"comparison": comparison, "supporting": supporting}
                 output = workflow.run_workflow(mode=mode, pages=pages, settings=settings, metadata=metadata,
                                                language=form.language, review_language=form.review_language,
                                                template=form.template, allow_remote=form.allow_remote,
                                                progress=(lambda value, message: progress(0.15 + 0.8 * value, message)) if translating else progress,
-                                               check_cancelled=check_cancelled)
+                                               check_cancelled=check_cancelled, extraction=extraction, **context)
             else:
                 output = {"coverage": {"total_pages": len(pages), "text_pages": sum(bool(page["text"]) for page in pages),
                                        "translated_pages": 0, "missing_pages": []}}
             progress(0.97, "正在核对原文位置并保存成果")
             marks = []
             coverage = output.setdefault("coverage", {})
-            physical_pages = max(file["page_count"], len(pages))
+            physical_pages = extraction.get("total_pages", max(file["page_count"], len(pages)))
             coverage["total_pages"] = physical_pages
             if physical_pages > len(pages):
                 coverage["unindexed_pages"] = physical_pages - len(pages)
@@ -313,7 +393,7 @@ class Desk:
                     missing_abstract = bool(translating and manuscript.get("abstract")
                                             and not translated_front.get("abstract", {}).get("translation"))
                     incomplete = missing_abstract or (run_main and bool(
-                        coverage.get("missing_pages") or coverage.get("unindexed_pages")
+                        coverage.get("missing_pages") or coverage.get("unindexed_pages") or coverage.get("truncated_pages")
                     ))
                     finished = self.state.finish_job(job, outputs, "已完成，部分内容需人工核读" if incomplete else "已完成")
                 finally:
@@ -335,7 +415,7 @@ class Desk:
                 self.pending.pop(job_id, None)
 
 async def read_uploads(files: list[UploadFile], notification_text: str, inbox: PdfInbox,
-                       inbox_selection: str) -> list[tuple[str, bytes]]:
+                       inbox_selection: str) -> list[UploadInput]:
     if len(inbox_selection) > 100_000:
         raise ValueError("收件文件选择过多，请重新选择。")
     try:
@@ -344,20 +424,22 @@ async def read_uploads(files: list[UploadFile], notification_text: str, inbox: P
         raise ValueError("收件文件选择无效，请刷新列表后重试。") from error
     if not isinstance(tokens, list) or any(not isinstance(token, str) or len(token) > 1600 for token in tokens):
         raise ValueError("收件文件选择无效，请刷新列表后重试。")
-    uploads = [pasted_notification(notification_text)] if notification_text.strip() else []
-    total = sum(len(payload) for _, payload in uploads)
+    uploads = [UploadInput("notice", *pasted_notification(notification_text))] if notification_text.strip() else []
+    total = sum(len(upload.body) for upload in uploads)
     if len(files) + len(uploads) + len(tokens) > 60:
         raise HTTPException(413, "每次最多导入 60 个文件。")
-    for file in files:
+    for index, file in enumerate(files):
         payload = await file.read(MAX_UPLOAD - total + 1)
         total += len(payload)
         if total > MAX_UPLOAD:
             raise HTTPException(413, "导入文件合计超过 150 MB。")
         if not payload:
             raise ValueError(f"不能添加空文件：{file.filename or '未命名'}")
-        uploads.append((file.filename or "untitled", payload))
+        uploads.append(UploadInput(f"upload:{index}", file.filename or "untitled", payload))
     if tokens:
-        uploads.extend(await run_in_threadpool(inbox.read, tokens, MAX_UPLOAD - total))
+        sources = await run_in_threadpool(inbox.read, tokens, MAX_UPLOAD - total)
+        uploads.extend(UploadInput("inbox:" + token, name, payload)
+                       for token, (name, payload) in zip(dict.fromkeys(tokens), sources, strict=True))
     return uploads
 
 
@@ -368,10 +450,29 @@ def object_json(value: str) -> dict:
     return result
 
 
+def file_option_map(value, allowed):
+    options = object_json(value)
+    if len(options) > 100 or any(len(key) > 1700 or not isinstance(choice, str) or not allowed(choice)
+                                 for key, choice in options.items()):
+        raise ValueError("文件用途或对照版本选择无效，请重新选择。")
+    return options
+
+
+def workspace_operation(operation, *args):
+    try:
+        return operation(*args)
+    except sqlite3.Error as error:
+        raise BackupError("无法读取工作区数据库，请检查文件是否完整且当前未被其他程序占用。") from error
+    except OSError as error:
+        raise BackupError("无法访问所选目录或文件，请检查路径、权限和可用磁盘空间。") from error
+
+
 def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = None,
-               start_mail: bool = True) -> FastAPI:
+               start_mail: bool = True, workspace_profile: Path | None = None,
+               workspace_can_switch: bool = True) -> FastAPI:
     directory = Path(data_dir or os.environ.get("REVIEWDESK_DATA_DIR") or DEFAULT_DATA_DIR).resolve()
     desk = Desk(directory, inbox_dir)
+    workspace = Workspace(desk, directory, workspace_profile, workspace_can_switch)
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -393,6 +494,7 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
     app = FastAPI(title="ReviewDesk 审稿台", version=__version__, lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
     app.state.desk = desk
+    app.state.workspace = workspace
 
     @app.middleware("http")
     async def local_access(request: Request, call_next):
@@ -404,14 +506,22 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
             return JSONResponse({"detail": "该应用只接受本机访问。"}, 403)
         if request.headers.get("sec-fetch-site") == "cross-site":
             return JSONResponse({"detail": "跨站请求已阻止。"}, 403)
-        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        writes = request.method not in {"GET", "HEAD", "OPTIONS"}
+        route = request.url.path.rstrip("/")
+        if writes:
             origin = request.headers.get("origin")
             if origin and origin != f"{request.url.scheme}://{request.headers['host']}":
                 return JSONResponse({"detail": "跨来源请求已阻止。"}, 403)
             length = request.headers.get("content-length", "")
-            if length.isdecimal() and int(length) > MAX_UPLOAD + 1024 ** 2:
+            if route != "/api/workspace/import" and length.isdecimal() and int(length) > MAX_UPLOAD + 1024 ** 2:
                 return JSONResponse({"detail": "请求过大。"}, 413)
-        response = await call_next(request)
+            if route in WORKSPACE_SWITCH_ROUTES and not workspace.can_switch:
+                return JSONResponse({"detail": "当前启动方式的工作区由启动参数指定，请在启动时设置 --data-dir。"}, 403)
+        try:
+            with workspace.write_request() if writes and route not in WORKSPACE_SWITCH_ROUTES else nullcontext():
+                response = await call_next(request)
+        except WorkspaceBusy as error:
+            response = JSONResponse({"detail": str(error)}, 409)
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -429,6 +539,14 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
     async def stale_inbox(_request, error):
         return JSONResponse({"detail": str(error)}, 409)
 
+    @app.exception_handler(WorkspaceBusy)
+    async def busy_workspace(_request, error):
+        return JSONResponse({"detail": str(error)}, 409)
+
+    @app.exception_handler(WorkspaceUnavailable)
+    async def static_workspace(_request, error):
+        return JSONResponse({"detail": str(error)}, 403)
+
     @app.exception_handler(FinalReviewChanged)
     async def stale_review(_request, error):
         return JSONResponse({"detail": str(error)}, 409)
@@ -445,6 +563,43 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
     @app.get("/api/health")
     def health():
         return {"status": "ok", "version": __version__}
+
+    @app.get("/api/workspace")
+    def workspace_status():
+        return workspace_operation(workspace.status)
+
+    @app.get("/api/workspace/export")
+    def export_workspace():
+        temporary = TemporaryDirectory(prefix="reviewdesk-export-")
+        output = Path(temporary.name) / f"ReviewDesk-backup-{datetime.now():%Y%m%d-%H%M%S}.zip"
+        try:
+            workspace_operation(workspace.export, output)
+        except BaseException:
+            temporary.cleanup()
+            raise
+        return FileResponse(output, media_type="application/zip", filename=output.name,
+                            background=BackgroundTask(temporary.cleanup))
+
+    @app.post("/api/workspace/location")
+    def change_workspace(form: WorkspaceLocation):
+        return workspace_operation(workspace.change_location, form.path, form.action)
+
+    @app.post("/api/workspace/import")
+    def import_workspace(file: UploadFile = File(...), path: str = Form(..., min_length=1, max_length=2048)):
+        # Starlette spools UploadFile to a private temporary file as it streams.
+        return workspace_operation(workspace.import_backup, path, file.file)
+
+    @app.post("/api/workspace/cancel")
+    def cancel_workspace():
+        return workspace_operation(workspace.cancel)
+
+    @app.get("/api/preferences")
+    def preferences():
+        return workspace_operation(workspace.preferences)
+
+    @app.put("/api/preferences")
+    def save_preferences(form: Preferences):
+        return workspace_operation(workspace.save_preferences, form.model_dump(exclude_none=True))
 
     @app.get("/api/manuscripts")
     def manuscripts(q: str = Query(default="", max_length=500), status: str = Query(default="", max_length=30)):
@@ -478,19 +633,35 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
     def sync_mail():
         return desk.mail.sync()
 
+    @app.post("/api/import/preview")
+    async def preview_import(files: list[UploadFile] = File(default=[]), metadata: str = Form(default="{}"),
+                             notification_text: str = Form(default=""), inbox_selection: str = Form(default="[]"),
+                             attachment_roles: str = Form(default="{}", max_length=175_000),
+                             manuscript_id: str = Form(default="", max_length=32)):
+        uploads = await read_uploads(files, notification_text, desk.inbox, inbox_selection)
+        roles = file_option_map(attachment_roles, (ROLES | {"auto"}).__contains__)
+        return await run_in_threadpool(desk.pdf_call, desk.library.import_preview, object_json(metadata),
+                                       uploads, roles, manuscript_id)
+
     @app.post("/api/manuscripts", status_code=201)
     async def add_manuscript(files: list[UploadFile] = File(default=[]), metadata: str = Form(default="{}"),
                              notification_text: str = Form(default=""), inbox_selection: str = Form(default="[]"),
+                             attachment_roles: str = Form(default="{}", max_length=175_000),
+                             confirmed_match_id: str = Form(default="", max_length=32),
+                             previous_file_ids: str = Form(default="{}", max_length=175_000),
                              analyze_notification: bool = Form(default=False), allow_notification_remote: bool = Form(default=False)):
         uploads = await read_uploads(files, notification_text, desk.inbox, inbox_selection)
         fields = object_json(metadata)
+        roles = file_option_map(attachment_roles, (ROLES | {"auto"}).__contains__)
+        previous = file_option_map(previous_file_ids, lambda file_id: re.fullmatch(r"[0-9a-f]{32}", file_id))
         if not uploads and not str(fields.get("title", "")).strip():
             raise ValueError("请选择文件、粘贴通知邮件或填写稿件标题。")
         suggestions, analysis = await run_in_threadpool(desk.analyze_notice, notification_text,
                                                         analyze_notification, allow_notification_remote)
         links = await run_in_threadpool(extract_review_links, notification_text,
                                         trusted_hosts=desk.mail.settings()["download_hosts"])
-        record = await run_in_threadpool(desk.pdf_call, desk.library.create_manuscript, fields, uploads, suggestions, links)
+        record = await run_in_threadpool(desk.pdf_call, desk.library.create_manuscript, fields, uploads, suggestions, links,
+                                         roles=roles, confirmed_match_id=confirmed_match_id, previous_file_ids=previous)
         return {**desk.detail(record["id"]), "import_skipped": record.get("import_skipped", 0),
                 "notification_analysis": analysis}
 
@@ -514,15 +685,20 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
     @app.post("/api/manuscripts/{manuscript_id}/files", status_code=201)
     async def add_files(manuscript_id: str, files: list[UploadFile] = File(default=[]),
                         notification_text: str = Form(default=""), inbox_selection: str = Form(default="[]"),
+                        attachment_roles: str = Form(default="{}", max_length=175_000),
+                        previous_file_ids: str = Form(default="{}", max_length=175_000),
                         analyze_notification: bool = Form(default=False), allow_notification_remote: bool = Form(default=False)):
         uploads = await read_uploads(files, notification_text, desk.inbox, inbox_selection)
         if not uploads:
             raise ValueError("请选择要添加的文件或粘贴通知邮件。")
+        roles = file_option_map(attachment_roles, (ROLES | {"auto"}).__contains__)
+        previous = file_option_map(previous_file_ids, lambda file_id: re.fullmatch(r"[0-9a-f]{32}", file_id))
         suggestions, analysis = await run_in_threadpool(desk.analyze_notice, notification_text,
                                                         analyze_notification, allow_notification_remote)
         links = await run_in_threadpool(extract_review_links, notification_text,
                                         trusted_hosts=desk.mail.settings()["download_hosts"])
-        record = await run_in_threadpool(desk.pdf_call, desk.library.add_uploads, manuscript_id, uploads, suggestions, links)
+        record = await run_in_threadpool(desk.pdf_call, desk.library.add_uploads, manuscript_id, uploads, suggestions, links,
+                                         roles=roles, previous_file_ids=previous)
         return {**desk.detail(manuscript_id), "import_skipped": record.get("import_skipped", 0),
                 "notification_analysis": analysis}
 
@@ -543,6 +719,9 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
 
     @app.get("/api/files/{file_id}/pages/{page}/text")
     def page_text(file_id: str, page: int):
+        file = desk.library.get_file(file_id)
+        if file["kind"] == "pdf":
+            return desk.pdf_call(pdf_reading.read_page, desk.library.file_path(file), page)
         return desk.library.get_page(file_id, page)
 
     @app.get("/api/files/{file_id}/pages/{page}/words")

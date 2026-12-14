@@ -42,11 +42,10 @@ class JobPersistenceTest(unittest.TestCase):
     def test_coverage_denominator_counts_physical_pages(self):
         with TemporaryDirectory() as directory, TestClient(create_app(Path(directory)), base_url="http://127.0.0.1") as client:
             path, file_id = self.prepare(client)
-            with client.app.state.desk.library._connect(write=True) as connection:
-                connection.execute("DELETE FROM pages WHERE file_id = ? AND page = 2", (file_id,))
             simulated = {"review": {"language": "English", "markdown": "# Synthetic review"},
                          "coverage": {"reviewed_pages": 1, "total_pages": 1}}
-            with patch("reviewdesk.workflow.run_workflow", return_value=simulated):
+            with (patch("reviewdesk.pdf_reading.MAX_PDF_PAGES", 1),
+                  patch("reviewdesk.workflow.run_workflow", return_value=simulated)):
                 job = self.start(client, path, file_id)
             self.assertEqual(job["state"], "completed")
             self.assertIn("人工核读", job["message"])
@@ -55,6 +54,18 @@ class JobPersistenceTest(unittest.TestCase):
             self.assertEqual(artifact["data"]["coverage"], {
                 "reviewed_pages": 1, "total_pages": 2, "unindexed_pages": 1, "pdf_located_issues": 0,
             })
+
+    def test_review_reextracts_the_original_when_legacy_index_is_partial(self):
+        with TemporaryDirectory() as directory, TestClient(create_app(Path(directory)), base_url="http://127.0.0.1") as client:
+            path, file_id = self.prepare(client)
+            with client.app.state.desk.library._connect(write=True) as connection:
+                connection.execute("DELETE FROM pages WHERE file_id = ? AND page = 2", (file_id,))
+            self.assertIn("Other page", client.get(f"/api/files/{file_id}/pages/2/text").json()["text"])
+            simulated = {"review": {"language": "English", "markdown": "# Synthetic review"}}
+            with patch("reviewdesk.workflow.run_workflow", return_value=simulated) as run:
+                job = self.start(client, path, file_id)
+            self.assertEqual(job["state"], "completed")
+            self.assertIn("Other page", run.call_args.kwargs["pages"][1]["text"])
 
     def test_failed_finalization_only_reverts_new_automatic_marks(self):
         with TemporaryDirectory() as directory, TestClient(create_app(Path(directory)), base_url="http://127.0.0.1") as client:

@@ -3,6 +3,7 @@
 from importlib.metadata import distributions
 import json
 from pathlib import Path
+import re
 import shutil
 import sys
 
@@ -73,6 +74,10 @@ def interpreter_notices():
 def stage_notices():
     if not (BUNDLE / "ReviewDesk.exe").is_file():
         raise SystemExit("Build the desktop bundle before staging redistribution notices.")
+    version_source = (PROJECT / "reviewdesk" / "__init__.py").read_text(encoding="utf-8")
+    version = re.search(r'__version__\s*=\s*"(\d+\.\d+\.\d+)"', version_source)
+    if version is None:
+        raise SystemExit("ReviewDesk version is not in the expected format.")
     copy_notice(PROJECT / "LICENSE", BUNDLE)
     # All upstream texts in this source directory are part of the release record.
     sources = sorted(path for path in (PACKAGING / "licenses").iterdir() if path.is_file())
@@ -80,8 +85,8 @@ def stage_notices():
     python_rows = distribution_notices()
     runtime_rows = interpreter_notices()
     source_links = [
-        "- ReviewDesk source and the scripts used to build this executable:",
-        "  https://github.com/orDrink/reviewdesk/releases/tag/v0.1.0",
+        f"- ReviewDesk {version[1]} source and build scripts: ReviewDesk-v{version[1]}-source.zip or the matching checkout.",
+        "  Project repository: https://github.com/orDrink/reviewdesk",
         "- PyMuPDF 1.28.2 source archive: pymupdf-1.28.2.tar.gz",
         "  https://pypi.org/project/pymupdf/1.28.2/#files",
         "- MuPDF 1.28.2 source archive: mupdf-1.28.2-source.tar.gz",

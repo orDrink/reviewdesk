@@ -59,6 +59,8 @@ RESPONSE_EXAMPLES = {
                     "kind": "core", "request_zh": "", "request_en": ""}],
     },
     "compress_review": {"synopsis": "<merged summary>"},
+    "summarize_revision": {"synopsis": "<verified version differences with page references>"},
+    "summarize_support": {"synopsis": "<relevant supplementary evidence with page references>"},
     "synthesize_review": {"summary_zh": "<Chinese summary>", "summary_en": "<English summary>",
                           "recommendation": "undecided", "decision_reason_zh": "", "decision_reason_en": "",
                           "recommended_indices": []},
@@ -555,9 +557,9 @@ def _review_blocks(pages: Mapping[int, str]) -> list[list[dict[str, Any]]]:
     current: list[dict[str, Any]] = []
     size = 0
     for page, source in pages.items():
-        for section in _split_text(source, 4000):
+        for section in _split_text(source, 5300):
             section_size = len(section.encode()) + 64
-            if current and size + section_size > 6500:
+            if current and size + section_size > 9000:
                 blocks.append(current)
                 current, size = [], 0
             current.append({"page": page, "text": section})
@@ -712,7 +714,7 @@ def _review_evidence(issues: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not issue["verified"] or counts[kind] >= limits[kind]:
             continue
         comment = issue["comment_en"] or issue["comment"]
-        evidence.append({"index": index, "page": issue["page"], "comment": comment[:170],
+        evidence.append({"index": index, "page": issue["page"], "quote": issue["quote"][:160], "comment": comment[:170],
                          "severity": issue["severity"], "kind": kind, "category": issue["category"][:40]})
         counts[kind] += 1
     return evidence
@@ -742,6 +744,7 @@ def _recommend_issues(
 def _make_review(
     client: ChatClient, synopses: list[str], issues: list[dict[str, Any]], metadata: Mapping[str, Any],
     language: str, template: str, coverage: dict[str, Any], check_progress: Callable[[str], None],
+    comparison: Mapping[str, Any] | None = None, supporting: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     while len(synopses) > 8 or sum(len(text.encode()) for text in synopses) > 5300:
         condensed = []
@@ -757,10 +760,11 @@ def _make_review(
         synopses = condensed
     check_progress("生成固定模板的审稿意见")
     evidence = _review_evidence(issues)
-    reply = _structured(client, {
+    payload = {
         "task": "synthesize_review", "language": language,
         "title": _text(metadata.get("title"))[:400], "synopses": synopses, "evidence": evidence,
         "missing_text_pages": coverage["missing_pages"],
+        "unread_or_truncated": {key: coverage.get(key) for key in ("unindexed_pages", "truncated_pages") if coverage.get(key)},
         "instruction": "Write a concise peer review based on the supplied excerpts and verified candidates. Return "
                        "summary_zh and summary_en describing the study and the value of its contribution in one or two "
                        "short sentences each (up to 100 Chinese characters or 45 English words). Keep the publication decision out of these summaries. Select up to seven "
@@ -772,8 +776,26 @@ def _make_review(
                        "insufficient. Optional decision_reason_zh and decision_reason_en are one short editor-only "
                        "sentence each. Include a separate summary and optional decision_reason in the requested language "
                        "if it is neither Chinese nor English. Return a JSON object.",
-    }, lambda data: bool(_paired_review_text(data, "summary", language, 750)["summary"])
-                    and _text(data.get("recommendation")) in RECOMMENDATIONS, max_tokens=3500)
+    }
+    if comparison:
+        payload["revision_comparison"] = comparison
+        payload["instruction"] += (
+            " Add revision_assessment_zh and revision_assessment_en, each one short paragraph on what changed, "
+            "which substantive concerns were addressed and what remains. Use the provided previous/current PDF page "
+            "references. When prior reviewer comments are absent, assess only the documented changes and current manuscript. "
+            "If the comparison is limited, unreadable, or no textual difference was detected, make that explicit. "
+            "Do not infer that figures changed or that the authors resolved every issue. Use undecided when the available "
+            "evidence cannot support a recommendation."
+        )
+    if supporting:
+        payload["supporting_evidence"] = supporting
+        payload["instruction"] += (
+            " Supporting materials are separately labelled. Use them where relevant and distinguish their evidence "
+            "from statements in the main manuscript. Do not cite an attachment using a main manuscript evidence index, "
+            "or treat an author's statement as independently verified."
+        )
+    reply = _structured(client, payload, lambda data: bool(_paired_review_text(data, "summary", language, 750)["summary"])
+                        and _text(data.get("recommendation")) in RECOMMENDATIONS, max_tokens=3500)
     recommended = _recommend_issues(issues, evidence, reply.get("recommended_indices"))
     coverage["recommended_issues"] = len(recommended)
     review = {
@@ -786,8 +808,58 @@ def _make_review(
         **_paired_review_text(reply, "decision_reason", language, 600),
         "recommendation": reply["recommendation"], "coverage": coverage,
     }
+    if comparison:
+        review.update(_paired_review_text(reply, "revision_assessment", language, 1100))
+        review["comparison"] = {key: value for key, value in comparison.items() if key not in {"synopses", "prior_review"}}
+    if supporting:
+        review["supporting_materials"] = [{key: value for key, value in item.items() if key != "synopsis"}
+                                          for item in supporting]
     review["markdown"] = render_review(review, metadata)
     return review
+
+
+def _comparison_notes(client, comparison, language, check_progress):
+    if not comparison:
+        return None
+    evidence = {key: value for key, value in comparison.items() if key != "changes"}
+    changes = comparison["changes"]
+    evidence["included_changes"] = len(changes)
+    evidence["synopses"] = []
+    for start in range(0, len(changes), 4):
+        check_progress(f"核对返修文本差异 {start + 1}–{min(start + 4, len(changes))}/{len(changes)}")
+        result = _structured(client, {
+            "task": "summarize_revision", "language": language, "changes": changes[start:start + 4],
+            "instruction": "Summarize the substantive differences visible between the previous and current PDF text. "
+                           "Name previous and current physical page numbers separately. Distinguish changed wording from "
+                           "added analyses or results, and ignore layout-only changes. Do not infer changes to images or "
+                           "text not included here. Return JSON with a synopsis up to 500 characters.",
+        }, lambda data: bool(_text(data.get("synopsis"))), max_tokens=1200)
+        evidence["synopses"].append(_text(result["synopsis"])[:500])
+    return evidence
+
+
+def _supporting_notes(client, supporting, language, check_progress):
+    results = []
+    for index, item in enumerate(supporting or [], 1):
+        source = {page["page"]: page["text"] for page in item["pages"] if page["text"]}
+        parts = [(page, chunk) for page, text in source.items() for chunk in _split_text(text, 1800)]
+        selected = parts if len(parts) <= 4 else [parts[offset * (len(parts) - 1) // 3] for offset in range(4)]
+        entries = [{"page": page, "text": text} for page, text in selected]
+        note = {"file": item["name"], "total_pages": item["total_pages"], "text_pages": len(source),
+                "included_pages": sorted({page for page, _ in selected}),
+                "limited": len(selected) < len(parts) or len(source) < item["total_pages"] or item["truncated"],
+                "synopsis": ""}
+        if entries:
+            check_progress(f"阅读补充材料 {index}/{len(supporting)}")
+            reply = _structured(client, {
+                "task": "summarize_support", "language": language, "file": item["name"], "source": entries,
+                "instruction": "Identify relevant methods, supporting results or responses to reviewer concerns. Include "
+                               "the attachment's physical page references. Distinguish authors' assertions from evidence. "
+                               "Return JSON with a synopsis up to 350 characters.",
+            }, lambda data: bool(_text(data.get("synopsis"))), max_tokens=1000)
+            note["synopsis"] = _text(reply["synopsis"])[:350]
+        results.append(note)
+    return results
 
 
 def run_workflow(
@@ -796,6 +868,8 @@ def run_workflow(
     review_language: str | None = None, allow_remote: bool = False,
     progress: Callable[[float, str], None] | None = None,
     check_cancelled: Callable[[], None] | None = None,
+    extraction: Mapping[str, Any] | None = None, comparison: Mapping[str, Any] | None = None,
+    supporting: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run translation, review, or both. Progress callbacks may raise to cancel between requests."""
     if mode not in {"translate", "review", "full"}:
@@ -820,6 +894,7 @@ def run_workflow(
         "missing_pages": [page for page, text in source.items() if not text],
         "translated_pages": 0, "reviewed_pages": 0, "verified_issues": 0, "unverified_issues": 0,
     }
+    coverage.update({key: value for key, value in (extraction or {}).items() if value})
     output: dict[str, Any] = {"coverage": coverage, "model": client.config["model"]}
     if translation_sections:
         translated = defaultdict(list)
@@ -854,8 +929,10 @@ def run_workflow(
         coverage["verified_issues"] = sum(issue["verified"] for issue in issues)
         coverage["unverified_issues"] = len(issues) - coverage["verified_issues"]
         output["issues"] = issues
+        revision = _comparison_notes(client, comparison, review_language, check_progress)
+        supplementary = _supporting_notes(client, supporting, review_language, check_progress)
         output["review"] = _make_review(client, synopses, issues, metadata or {}, review_language, template,
-                                         coverage, check_progress)
+                                         coverage, check_progress, revision, supplementary)
         completed += 1
     check_progress("自动化任务已完成")
     return output
@@ -1002,6 +1079,26 @@ def render_review(
         pages = ", ".join(str(page) for page in missing)
         parts.append(label(f"PDF 第 {pages} 页缺少可提取文本，待人工审阅。",
                            f"PDF pages {pages} have no extractable text and require manual review."))
+    if isinstance(coverage, dict) and coverage.get("truncated_pages"):
+        pages = ", ".join(str(page) for page in coverage["truncated_pages"])
+        parts.append(label(f"PDF 第 {pages} 页的文字只提取了部分内容。",
+                           f"Only part of the text was extracted on PDF pages {pages}."))
+    if isinstance(coverage, dict) and coverage.get("unindexed_pages"):
+        count = int(coverage["unindexed_pages"])
+        parts.append(label(f"另有 {count} 页超出本次提取范围，待人工审阅。",
+                           f"A further {count} pages exceeded the extraction limit and require manual review."))
+    comparison = review.get("comparison")
+    if isinstance(comparison, dict):
+        parts.append(f"## {label('返修评估', 'Revision Assessment')}")
+        previous = _markdown_text(comparison.get("previous_file"))
+        current = _markdown_text(comparison.get("current_file"))
+        parts.append(f"{label('对照文件', 'Compared files')} · {previous} → {current}")
+        parts.extend(_review_values(review, "revision_assessment", display_language))
+        if comparison.get("status") == "same_text":
+            parts.append(label("可提取正文未检测到文字差异。", "No textual differences were detected in the extractable text."))
+        if comparison.get("limited"):
+            parts.append(label("对照材料覆盖有限，请结合两版原件和图表核对。",
+                               "Comparison coverage was limited. Check the source PDFs and figures."))
     strengths_list = [f"- {_markdown_text(entry)}" for entry in (review.get("strengths") or []) if _text(entry)]
     if strengths_list:
         parts.append(f"## {label('主要优点', 'Strengths')}")

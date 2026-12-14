@@ -11,6 +11,7 @@ import socket
 import sys
 from threading import Thread
 from time import monotonic, sleep
+from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
 
 import uvicorn
@@ -18,12 +19,17 @@ import uvicorn
 from .__main__ import workspace_lock
 from .app import WEB, create_app
 from .backup import BackupError, create_backup, restore_backup, verify_backup
+from .workspace import read_configuration, write_configuration
 
 
 TITLE = "ReviewDesk 审稿台"
 WORKSPACE_DATABASES = ("library.sqlite3", "workflow.sqlite3")
 RUNTIME_KEY = r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 LOG = logging.getLogger(__name__)
+BRIDGE_COMMANDS = {
+    "pick_workspace_directory", "pywebviewAsyncCallback", "pywebviewEventHandler",
+    "_pywebviewAlert", "console",
+}
 
 
 class DesktopError(RuntimeError):
@@ -39,17 +45,38 @@ def has_workspace(path):
     return all((path / name).is_file() for name in WORKSPACE_DATABASES)
 
 
-def _load_workspace(profile):
-    settings = profile / "desktop.json"
-    if not settings.is_file():
-        return None
+def _desktop_configuration(profile):
     try:
-        configured = json.loads(settings.read_text(encoding="utf-8"))["workspace"]
-        if isinstance(configured, str) and configured.strip():
-            return Path(configured)
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    raise DesktopError("桌面版的稿件库设置无法读取，请从开始菜单打开「选择稿件库」。")
+        return read_configuration(profile / "desktop.json")
+    except (OSError, ValueError) as error:
+        raise DesktopError("桌面版的稿件库设置无法读取，请从开始菜单打开「选择稿件库」。") from error
+
+
+def _saved_path(settings, key):
+    value = settings.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip() or "\0" in value:
+        raise DesktopError("桌面版的稿件库目录设置无效，请从开始菜单打开「选择稿件库」。")
+    return Path(value).expanduser().resolve()
+
+
+def _remember_workspace(profile, workspace, *, hard_override=False, choose=False):
+    try:
+        settings = _desktop_configuration(profile)
+    except DesktopError:
+        if hard_override:
+            return
+        if not choose:
+            raise
+        settings = {}
+    if hard_override and settings.get("pending_workspace") is not None:
+        return
+    updated = {**settings, "workspace": str(workspace)}
+    if choose or _saved_path(settings, "pending_workspace") == workspace:
+        updated.pop("pending_workspace", None)
+    if updated != settings:
+        write_configuration(profile / "desktop.json", updated)
 
 
 def _write_json(path, value):
@@ -58,7 +85,7 @@ def _write_json(path, value):
     temporary.replace(path)
 
 
-def _choose_workspace(default):
+def _choose_workspace(default, warning=""):
     import tkinter as tk
     from tkinter import filedialog, messagebox
 
@@ -66,7 +93,8 @@ def _choose_workspace(default):
     window.withdraw()
     try:
         use_existing = messagebox.askyesnocancel(
-            TITLE, "是否使用已有稿件库？\n\n选「是」来定位原来的数据文件夹。选「否」来使用桌面版默认稿件库。",
+            TITLE, "是否使用已有稿件库？\n\n选「是」来定位原来的数据文件夹。选「否」来使用桌面版默认稿件库。"
+            + (f"\n\n{warning}" if warning else ""),
             parent=window,
         )
         if use_existing is None:
@@ -86,21 +114,31 @@ def _choose_workspace(default):
         window.destroy()
 
 
-def resolve_workspace(profile, explicit=None, *, choose=False, verify=False):
+def resolve_workspace(profile, explicit=None, *, choose=False, verify=False, include_pending=True):
     default = profile / "Workspace"
-    configured_env = os.environ.get("REVIEWDESK_DATA_DIR")
     if explicit is not None:
         return explicit.resolve()
     if choose:
-        selected = _choose_workspace(default)
+        try:
+            has_pending = _desktop_configuration(profile).get("pending_workspace") is not None
+            warning = "成功打开所选目录后，会替换之前安排的稿件库切换。" if has_pending else ""
+        except DesktopError:
+            warning = "原桌面版设置无法读取。成功打开所选目录后，会写入新的设置。"
+        selected = _choose_workspace(default, warning)
         return selected.resolve() if selected is not None else None
-    if configured_env:
+    if configured_env := os.environ.get("REVIEWDESK_DATA_DIR"):
         return Path(configured_env).expanduser().resolve()
-    previous = _load_workspace(profile)
+    settings = _desktop_configuration(profile)
+    pending = _saved_path(settings, "pending_workspace") if include_pending else None
+    if pending is not None:
+        if not has_workspace(pending):
+            raise DesktopError("待切换的稿件库未找到。请检查磁盘连接，或从开始菜单运行「选择稿件库」。")
+        return pending
+    previous = _saved_path(settings, "workspace")
     if previous:
         if not has_workspace(previous):
             raise DesktopError("原稿件库未找到。请检查磁盘连接，或从开始菜单运行「选择稿件库」。")
-        return previous.resolve()
+        return previous
     if has_workspace(default) or verify:
         return default
     selected = _choose_workspace(default)
@@ -127,10 +165,11 @@ def _message(text, flags=0x10):
 
 
 @contextmanager
-def desktop_server(workspace, *, self_test=False):
+def desktop_server(workspace, *, profile=None, workspace_can_switch=True, self_test=False):
     legacy_inbox = workspace.parent / "待导入PDF"
     inbox_dir = legacy_inbox if workspace.name == "data" and legacy_inbox.is_dir() else None
-    app = create_app(workspace, inbox_dir=inbox_dir, start_mail=not self_test)
+    app = create_app(workspace, inbox_dir=inbox_dir, start_mail=not self_test,
+                     workspace_profile=profile, workspace_can_switch=workspace_can_switch)
     config = uvicorn.Config(app, host="127.0.0.1", port=0, http="h11", ws="none",
                             loop="asyncio", access_log=False, server_header=False,
                             proxy_headers=False, log_config=None, timeout_graceful_shutdown=4)
@@ -156,12 +195,60 @@ def _verify_server(url, path):
     opener = build_opener(ProxyHandler({}))
     check = {}
     for name, suffix in (("health", "api/health"), ("library", "api/manuscripts"),
+                         ("workspace", "api/workspace"), ("preferences", "api/preferences"),
                          ("home", ""), ("script", "assets/app.js"), ("icon", "assets/reviewdesk-icon.svg")):
         with opener.open(url + suffix, timeout=5) as response:
             check[name] = response.status == 200 and bool(response.read(64))
     if not all(check.values()):
         raise DesktopError("桌面版资源或本机接口未通过启动检查。")
     _write_json(path, {"status": "ok", "checks": check})
+
+
+def _same_web_origin(source, expected_url):
+    address = urlsplit(str(source))
+    expected = urlsplit(expected_url)
+    return (address.scheme, address.netloc) == (expected.scheme, expected.netloc)
+
+
+def _bridge_message_allowed(source, payload, url):
+    try:
+        if not _same_web_origin(source, url):
+            return False
+        message = json.loads(payload)
+        return message == "FilesDropped" or (
+            isinstance(message, list) and len(message) == 3
+            and isinstance(message[0], str) and message[0] in BRIDGE_COMMANDS
+        )
+    except (TypeError, ValueError):
+        return False
+
+
+@contextmanager
+def _restrict_web_messages(url):
+    # WebView2 provides the source document independently from the message body.
+    # Validate it before pywebview dispatches a native call.
+    from webview.platforms.edgechromium import EdgeChrome
+
+    original = EdgeChrome.on_script_notify
+
+    def dispatch(chrome, sender, args):
+        if _bridge_message_allowed(args.Source, args.get_WebMessageAsJson(), url):
+            original(chrome, sender, args)
+
+    EdgeChrome.on_script_notify = dispatch
+    try:
+        yield
+    finally:
+        EdgeChrome.on_script_notify = original
+
+
+def _pick_directory(window, url, folder_dialog):
+    if not _same_web_origin(window.get_current_url(), url):
+        return None
+    selected = window.create_file_dialog(folder_dialog, allow_multiple=False)
+    if not selected or not _same_web_origin(window.get_current_url(), url):
+        return None
+    return str(selected[0])
 
 
 def _open_window(url, profile, desk):
@@ -172,6 +259,11 @@ def _open_window(url, profile, desk):
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
     window = webview.create_window(TITLE, url, width=1340, height=900, min_size=(760, 520),
                                    text_select=True, background_color="#f5f6ef")
+
+    def pick_workspace_directory():
+        return _pick_directory(window, url, webview.FileDialog.FOLDER)
+
+    window.expose(pick_workspace_directory)
 
     def before_close():
         with desk.lock:
@@ -185,8 +277,9 @@ def _open_window(url, profile, desk):
     _write_json(session, {"pid": os.getpid(), "url": url, "engine": "edgechromium"})
     icon = WEB / "reviewdesk.ico"
     try:
-        webview.start(gui="edgechromium", private_mode=False, storage_path=str(profile / "WebView2"),
-                      icon=str(icon) if icon.is_file() else None)
+        with _restrict_web_messages(url):
+            webview.start(gui="edgechromium", private_mode=False, storage_path=str(profile / "WebView2"),
+                          icon=str(icon) if icon.is_file() else None)
     finally:
         session.unlink(missing_ok=True)
 
@@ -216,11 +309,11 @@ def main():
             count = restore_backup(args.restore, args.data_dir.resolve())
             _message(f"恢复完成，包含 {count} 份原始附件。", 0x40)
             return 0
-        workspace = resolve_workspace(profile, args.data_dir, choose=args.choose_workspace,
-                                      verify=bool(args.self_test or args.backup))
-        if workspace is None:
-            return 0
         if args.backup:
+            workspace = resolve_workspace(profile, args.data_dir, choose=args.choose_workspace,
+                                          verify=True, include_pending=False)
+            if workspace is None:
+                return 0
             if not has_workspace(workspace):
                 raise DesktopError("找不到可备份的稿件库。")
             with workspace_lock(workspace / ".running.lock"):
@@ -229,13 +322,22 @@ def main():
             return 0
         if not args.self_test and not _registered_runtime():
             raise DesktopError("未检测到 Microsoft Edge WebView2 Runtime。请安装微软的 WebView2 Runtime 后重新启动。")
-        with workspace_lock(profile / ".desktop.lock"), workspace_lock(workspace / ".running.lock"):
-            with desktop_server(workspace, self_test=bool(args.self_test)) as (url, desk):
-                if args.self_test:
-                    _verify_server(url, args.self_test)
-                else:
-                    _write_json(profile / "desktop.json", {"workspace": str(workspace)})
-                    _open_window(url, profile, desk)
+        with workspace_lock(profile / ".desktop.lock"):
+            hard_override = args.data_dir is not None or (
+                not args.choose_workspace and bool(os.environ.get("REVIEWDESK_DATA_DIR"))
+            )
+            workspace = resolve_workspace(profile, args.data_dir, choose=args.choose_workspace,
+                                          verify=bool(args.self_test), include_pending=not args.self_test)
+            if workspace is None:
+                return 0
+            with workspace_lock(workspace / ".running.lock"):
+                with desktop_server(workspace, profile=profile, workspace_can_switch=not hard_override,
+                                    self_test=bool(args.self_test)) as (url, desk):
+                    if args.self_test:
+                        _verify_server(url, args.self_test)
+                    else:
+                        _remember_workspace(profile, workspace, hard_override=hard_override, choose=args.choose_workspace)
+                        _open_window(url, profile, desk)
         return 0
     except (DesktopError, BackupError) as error:
         details = str(error)

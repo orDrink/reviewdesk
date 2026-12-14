@@ -29,6 +29,77 @@ body[data-route="manuscript"] .workspace-ribbon {
   width: min(1520px, calc(100% - 2 * var(--editorial-gutter, 22px)));
 }
 
+.editorial-shell {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+.editorial-shell > .workspace { flex: 1; }
+.workspace-status-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  border-top: 1px solid var(--paper-rule);
+  background: var(--paper-white);
+  color: #43546f;
+  font-size: .78rem;
+}
+
+.workspace-status-inner {
+  width: min(var(--editorial-width), calc(100% - 2 * var(--editorial-gutter)));
+  min-height: 38px;
+  margin-inline: auto;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  padding-block: 6px;
+}
+
+.workspace-status-info, .workspace-status-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 13px;
+}
+
+.workspace-status-actions a, .workspace-status-actions .text-button {
+  color: var(--prussian);
+  font-size: inherit;
+  font-weight: 600;
+  text-decoration-thickness: 1px;
+  text-underline-offset: .17em;
+}
+
+.workspace-status-version, .workspace-status-activity { font-variant-numeric: tabular-nums; }
+.workspace-connection {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 650;
+}
+
+.workspace-connection::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: #748296;
+}
+
+.workspace-connection[data-state="online"]::before { background: #31704e; }
+.workspace-connection[data-state="offline"] { color: #8a3244; }
+.workspace-connection[data-state="offline"]::before { background: #a24555; }
+body:has(.workspace-status-bar:not([hidden])) .toast { bottom: 64px; }
+
+@media (max-width: 550px) {
+  .workspace-status-inner { row-gap: 2px; }
+  body:has(.workspace-status-bar:not([hidden])) .toast { bottom: 94px; }
+}
+
 .main[data-route]:not([data-route="overview"]) .page-heading {
   border-bottom: 1px solid var(--inner-rule);
   padding-bottom: clamp(17px, 2vw, 26px);
@@ -175,6 +246,60 @@ body[data-route="manuscript"] .workspace-ribbon {
 .main[data-route="deadlines"] .deadline-list a { padding-block: 9px; }
 
 .main[data-route="settings"] :is(.items-grid, .settings-stack) { gap: clamp(14px, 1.8vw, 23px); }
+.settings-shortcuts { margin-bottom: 14px; }
+.settings-shortcuts .button { min-height: 34px; }
+.settings-stack > section[tabindex="-1"] { scroll-margin-top: 12px; }
+.workspace-summary { display: grid; gap: 13px; }
+.workspace-stats, .workspace-paths {
+  display: grid;
+  gap: 10px 18px;
+  margin: 0;
+}
+.workspace-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.workspace-stats > div {
+  min-width: 0;
+  background: var(--inner-tint);
+  border: 1px solid var(--inner-rule);
+  border-radius: 3px;
+  padding: 9px 11px;
+}
+.workspace-stats dt, .workspace-paths dt { color: var(--inner-muted); font-size: .82rem; }
+.workspace-stats dd, .workspace-paths dd { margin: 3px 0 0; }
+.workspace-stats dd { font-size: 1.15rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.workspace-paths { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.workspace-paths > div { min-width: 0; }
+.workspace-paths :is(dd, code), .workspace-pending code { overflow-wrap: anywhere; }
+.workspace-paths code, .workspace-pending code { font-size: .86rem; }
+.workspace-pending, .workspace-warning {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.workspace-pending :is(code, p) { display: block; margin: 3px 0 0; }
+.workspace-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 12px;
+}
+.workspace-settings-form {
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--inner-rule);
+  border-radius: 3px;
+  padding: 13px;
+}
+.workspace-settings-form h3 { margin: 0; }
+.workspace-directory-field { display: flex; align-items: end; flex-wrap: wrap; gap: 6px; }
+.workspace-directory-field label { flex: 1 1 170px; min-width: 0; }
+.main [data-workspace-export][aria-disabled="true"] { opacity: .55; cursor: default; }
+
+@media (max-width: 680px) {
+  .workspace-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workspace-settings-grid, .workspace-paths { grid-template-columns: 1fr; }
+}
 .main[data-route="settings"] .resource-list li + li { margin-top: 11px; }
 .main[data-route="settings"] #mail-settings { scroll-margin-top: 82px; }
 .main[data-route="settings"] .mail-fields {

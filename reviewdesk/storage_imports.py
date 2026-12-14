@@ -16,12 +16,12 @@ import pymupdf as fitz
 from bs4 import BeautifulSoup
 from docx import Document
 
+from .pdf_reading import MAX_PDF_PAGES, MAX_TEXT_CHARS, page_text
+
 
 MAX_FILE_BYTES = 100 * 1024 * 1024
 MAX_PACKAGE_BYTES = 220 * 1024 * 1024
 MAX_PACKAGE_FILES = 100
-MAX_TEXT_CHARS = 1_500_000
-MAX_PDF_PAGES = 600
 PASTED_NOTIFICATION_NAME = "粘贴的审稿通知.txt"
 MAX_NOTIFICATION_BYTES = 512 * 1024
 
@@ -117,6 +117,16 @@ class ImportedFile:
     metadata: dict[str, str] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     notice_bodies: list[tuple[str | bytes, bytes]] = field(default_factory=list)
+    key: str = ""
+    role: str = "attachment"
+    revision: int | None = None
+
+
+@dataclass(frozen=True)
+class UploadInput:
+    key: str
+    name: str
+    body: bytes
 
 
 def safe_name(name):
@@ -421,16 +431,16 @@ def _docx_content(raw):
     return "\n".join(content), metadata
 
 
-def _pdf_content(item):
+def _pdf_content(item, *, preview=False):
     with fitz.open(stream=item.body, filetype="pdf") as document:
         if document.needs_pass:
             raise ValueError("PDF 需要密码。请导入已解锁的副本。")
         item.page_count = document.page_count
         remaining = MAX_TEXT_CHARS
         scanned = 0
-        for index in range(min(item.page_count, MAX_PDF_PAGES)):
+        for index in range(min(item.page_count, 5 if preview else MAX_PDF_PAGES)):
             page = document[index]
-            text = page.get_text("text", sort=True).replace("\x00", "").strip()
+            text = page_text(page)
             if not text:
                 scanned += 1
             item.pages.append((index + 1, text[:remaining]))
@@ -440,8 +450,10 @@ def _pdf_content(item):
                 break
         if item.page_count > MAX_PDF_PAGES:
             item.warnings.append(f"仅提取前 {MAX_PDF_PAGES} 页的文本，原 PDF 保留完整。")
-        if scanned:
+        if scanned and not preview:
             item.warnings.append(f"提取范围内有 {scanned} 页无可选文字。扫描页需要先进行 OCR 才能参加全文翻译和审稿。")
+        if preview and item.pages and scanned == len(item.pages):
+            item.warnings.append("PDF 前置页没有可选文字，扫描稿可先进行 OCR。")
         item.metadata = pdf_front_matter(document, leading_pages=[text for _, text in item.pages[:5]])
 
 
@@ -567,7 +579,7 @@ def _bib_metadata(text):
     return result
 
 
-def _parse_file(name, body):
+def _parse_file(name, body, *, preview=False):
     pasted = name == PASTED_NOTIFICATION_NAME
     suffix = PurePosixPath(name).suffix.lower()
     if not pasted and body.startswith(b"%PDF-"):
@@ -580,7 +592,7 @@ def _parse_file(name, body):
     try:
         if suffix == ".pdf":
             item.kind = "pdf"
-            _pdf_content(item)
+            _pdf_content(item, preview=preview)
             return item
         if suffix == ".docx":
             item.kind = "document"
@@ -666,19 +678,20 @@ def _mail_parts(raw, item):
             yield name or f"邮件附件-{index}{suffix}", payload
 
 
-def collect_uploads(uploads):
+def collect_uploads(uploads, *, preview=False):
     """Keep each original and safely enumerate supported archive children in memory."""
     files = []
     weight = 0
 
-    def add(name, body, depth=0):
+    def add(name, body, key, depth=0):
         nonlocal weight
         if len(body) > MAX_FILE_BYTES:
             raise ValueError(f"{safe_name(name)} 超过单文件 100 MB 上限。")
         if len(files) >= MAX_PACKAGE_FILES or weight + len(body) > MAX_PACKAGE_BYTES:
             raise ValueError("单次导入最多处理 100 个文件、原件与解包内容合计 220 MB。")
         weight += len(body)
-        item = _parse_file(safe_name(name), body)
+        item = _parse_file(safe_name(name), body, preview=preview)
+        item.key = key
         files.append(item)
         if item.kind not in {"archive", "invitation"}:
             return
@@ -688,7 +701,7 @@ def collect_uploads(uploads):
         try:
             if item.kind == "archive":
                 with zipfile.ZipFile(io.BytesIO(body)) as archive:
-                    for member in archive.infolist():
+                    for index, member in enumerate(archive.infolist()):
                         path = PurePosixPath(member.filename.replace("\\", "/"))
                         mode = member.external_attr >> 16
                         if member.is_dir() or "__MACOSX" in path.parts or path.name in {".DS_Store", "Thumbs.db"}:
@@ -705,18 +718,22 @@ def collect_uploads(uploads):
                         try:
                             with archive.open(member) as stream:
                                 data = stream.read(min(MAX_FILE_BYTES, MAX_PACKAGE_BYTES - weight) + 1)
-                            add(path.name, data, depth + 1)
+                            add(path.name, data, f"{key}/{index}", depth + 1)
                         except (ValueError, RuntimeError, zipfile.BadZipFile, OSError, NotImplementedError):
                             item.warnings.append(f"无法解包 ZIP 条目：{safe_name(member.filename)}")
             elif item.mime == "message/rfc822":
-                for attachment_name, payload in _mail_parts(body, item):
+                for index, (attachment_name, payload) in enumerate(_mail_parts(body, item)):
                     if len(payload) > MAX_FILE_BYTES or weight + len(payload) > MAX_PACKAGE_BYTES or len(files) >= MAX_PACKAGE_FILES:
                         item.warnings.append(f"跳过超出附件上限的邮件附件：{safe_name(attachment_name)}")
                         continue
-                    add(attachment_name, payload, depth + 1)
+                    add(attachment_name, payload, f"{key}/{index}", depth + 1)
         except (ValueError, RuntimeError, zipfile.BadZipFile, OSError, TypeError, LookupError) as error:
             item.warnings.append(f"附件解包中断，原件已保存。{error}")
 
-    for name, body in uploads:
-        add(name, body)
+    for index, upload in enumerate(uploads):
+        if isinstance(upload, UploadInput):
+            add(upload.name, upload.body, upload.key)
+        else:
+            name, body = upload
+            add(name, body, f"upload:{index}")
     return files

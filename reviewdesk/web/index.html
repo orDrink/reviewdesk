@@ -4,13 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f5f6f2">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
   <meta name="description" content="在本机整理期刊稿件、管理截止日期、阅读 PDF 并起草双语审稿意见。">
   <title>审稿台 · 个人论文审稿</title>
   <link rel="icon" type="image/svg+xml" href="/assets/reviewdesk-icon.svg">
   <link rel="stylesheet" href="/assets/styles.css">
   <link rel="stylesheet" href="/assets/editorial.css">
   <link rel="stylesheet" href="/assets/workspace-theme.css">
+  <link rel="stylesheet" href="/assets/appearance.css">
   <script src="/assets/app.js" defer></script>
 </head>
 <body>
@@ -36,6 +37,19 @@
       </div>
       <main id="main-content" class="main" tabindex="-1" aria-busy="true"><div class="loading">正在读取工作区…</div></main>
     </div>
+    <footer id="workspace-status-bar" class="workspace-status-bar" aria-label="工作区状态">
+      <div class="workspace-status-inner">
+        <div class="workspace-status-info">
+          <span id="workspace-connection" class="workspace-connection" role="status" data-state="checking">正在连接本机服务</span>
+          <span id="workspace-version" class="workspace-status-version" hidden></span>
+          <span id="workspace-activity" class="workspace-status-activity" hidden></span>
+        </div>
+        <div class="workspace-status-actions">
+          <button type="button" class="text-button" data-action="workspace-refresh" id="workspace-status-retry" hidden>重新连接</button>
+          <a href="#settings?section=workspace" data-action="workspace-settings-link">稿件库设置</a>
+        </div>
+      </div>
+    </footer>
   </div>
   <dialog id="dialog" class="dialog"></dialog>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

@@ -58,7 +58,12 @@ const reportLanguages = {bilingual: "中英双语", zh: "中文", en: "English"}
 const reportDecisions = {undecided: "待定", accept: "接收 · Accept", minor_revision: "小修 · Minor revision", major_revision: "大修 · Major revision", reject: "拒稿 · Reject"};
 const reviewSessions = new Map();
 const openReportEditors = new Set();
-const defaultPreferences = {landing: "overview", pdf_zoom: 100, show_status_bar: true, theme: "navy", appearance: "system"};
+const defaultPreferences = {
+  landing: "overview", pdf_zoom: 100, show_status_bar: true, theme: "navy", appearance: "system",
+  check_updates_on_start: true, download_updates_automatically: true,
+};
+const updateReleasePage = "https://github.com/orDrink/reviewdesk/releases";
+const updateInProgress = new Set(["checking", "downloading"]);
 const themeOptions = {navy: "普鲁士蓝", teal: "深青", plum: "梅紫", amber: "琥珀"};
 const appearanceOptions = {system: "跟随系统", light: "浅色", dark: "深色"};
 const systemAppearance = window.matchMedia?.("(prefers-color-scheme: dark)");
@@ -87,11 +92,17 @@ let workspaceTimeout;
 let workspaceRequest;
 let workspaceRevision = 0;
 let workspaceBusy = false;
+let updateTimeout;
+let updateRequest;
+let updateAction = "";
+let updateRevision = 0;
 const state = {
   inboxSettings: null,
   mailSettings: null,
   workspace: null,
   workspaceError: "",
+  updates: null,
+  updateError: "",
   preferences: {...defaultPreferences},
   preferencesError: "",
   readerExpanded: false,
@@ -249,6 +260,134 @@ function refreshWorkspace() {
       scheduleWorkspaceStatus();
     });
   return workspaceRequest;
+}
+
+function updateVersion(value) {
+  return typeof value === "string" && /^v?\d+\.\d+\.\d+$/.test(value) ? `v${value.replace(/^v/, "")}` : "";
+}
+
+function paintUpdates() {
+  const data = state.updates;
+  const enabled = data?.enabled === true;
+  const version = updateVersion(data?.latest_version);
+  const phase = {check: "checking", download: "downloading", install: "installing"}[updateAction] || data?.state;
+  const footerLink = document.querySelector("#workspace-update-link");
+  footerLink.hidden = !enabled || !version || !["available", "ready"].includes(phase);
+  footerLink.textContent = phase === "ready" ? `安装 ${version}` : `可更新至 ${version}`;
+
+  const panel = document.querySelector("#updates-settings");
+  if (!panel) return;
+  const messages = {
+    idle: "可以检查 GitHub 上的最新版本。",
+    checking: "正在检查 GitHub 上的最新版本…",
+    current: "当前版本已是最新。",
+    available: `发现新版 ${version}。`,
+    downloading: `正在下载 ${version || "更新"}…`,
+    ready: `${version} 已下载并通过校验，可以安装。`,
+    installing: "正在等待安装确认…",
+    error: "更新暂未完成，请重试。",
+  };
+  const pending = !data && !state.updateError;
+  const error = state.updateError || (enabled && phase === "error" ? data.message : "");
+  const message = enabled ? (updateAction ? messages[phase] : data.message || messages[phase]) : pending
+    ? "正在读取更新状态…" : "已安装的 Windows 桌面版可在此处检查并下载更新。";
+  const installAvailable = typeof window.pywebview?.api?.install_downloaded_update === "function";
+  const busy = Boolean(updateAction) || updateInProgress.has(phase);
+  const check = panel.querySelector("[data-action='updates-check']");
+  const refresh = panel.querySelector("[data-action='updates-refresh']");
+  const download = panel.querySelector("[data-action='updates-download']");
+  const install = panel.querySelector("[data-action='updates-install']");
+  check.hidden = !enabled;
+  check.disabled = busy;
+  refresh.hidden = enabled || !state.updateError;
+  download.hidden = !enabled || !version || !["available", "error"].includes(phase);
+  download.disabled = busy;
+  install.hidden = !enabled || !version || phase !== "ready" && phase !== "installing";
+  install.disabled = busy || !installAvailable;
+  panel.querySelector("#update-install-help").hidden = install.hidden || installAvailable;
+  panel.querySelector("#update-preferences-form").hidden = !enabled;
+
+  panel.dataset.updateState = phase || (data ? "disabled" : "loading");
+  panel.querySelector("#update-current-version").textContent = updateVersion(data?.current_version || state.workspace?.version) || "—";
+  panel.querySelector("#update-latest-version").textContent = version || "—";
+  const status = panel.querySelector("#update-status");
+  const statusText = error || message || "";
+  if (status.textContent !== statusText) status.textContent = statusText;
+  status.classList.toggle("error", Boolean(error) || phase === "error");
+  const checked = formatDateTime(data?.checked_at, true);
+  panel.querySelector("#update-checked-at").textContent = checked ? `上次检查 ${checked}` : "";
+  panel.querySelector("#update-release-link").href = version ? `${updateReleasePage}/tag/${version}` : `${updateReleasePage}/latest`;
+
+  const progress = panel.querySelector("#update-progress");
+  progress.hidden = phase !== "downloading";
+  const meter = progress.querySelector("progress");
+  const total = Number(data?.total_bytes);
+  const bytes = Math.max(0, Number(data?.downloaded_bytes) || 0);
+  if (Number.isFinite(total) && total > 0) {
+    meter.max = total;
+    meter.value = Math.min(bytes, total);
+    progress.querySelector("span").textContent = `${formattedBytes(Math.min(bytes, total))} / ${formattedBytes(total)}`;
+  } else {
+    meter.removeAttribute("value");
+    progress.querySelector("span").textContent = "正在连接下载服务…";
+  }
+}
+
+function scheduleUpdateStatus() {
+  clearTimeout(updateTimeout);
+  if (document.hidden || updateAction || state.updates?.enabled === false) return;
+  const phase = state.updates?.state;
+  const interval = updateInProgress.has(phase) ? 1_000 : phase === "idle" ? 8_000 : 30_000;
+  updateTimeout = setTimeout(refreshUpdateStatus, interval);
+}
+
+function refreshUpdateStatus() {
+  if (updateAction || updateRequest) return updateRequest;
+  const revision = updateRevision;
+  updateRequest = api("/api/updates", {signal: AbortSignal.timeout?.(5_000)})
+    .then(data => {
+      if (revision !== updateRevision) return;
+      state.updates = data;
+      state.updateError = "";
+    })
+    .catch(error => {
+      if (revision !== updateRevision) return;
+      if (error.status === 404) {
+        state.updates = {enabled: false};
+        state.updateError = "";
+      } else state.updateError = "暂时无法读取本机更新状态。";
+    })
+    .finally(() => {
+      updateRequest = null;
+      paintUpdates();
+      scheduleUpdateStatus();
+    });
+  return updateRequest;
+}
+
+async function runUpdateAction(action) {
+  if (updateAction) return;
+  if (action === "install" && state.drafts.size) throw new Error("请先保存还未提交的审稿意见草稿，再安装更新。");
+  updateRevision += 1;
+  updateAction = action;
+  clearTimeout(updateTimeout);
+  state.updateError = "";
+  paintUpdates();
+  try {
+    if (action === "install") {
+      const result = await window.pywebview.api.install_downloaded_update();
+      if (!result?.ok) throw new Error(result?.message || "暂时无法启动更新安装程序。");
+      if (result.message) toastMessage(result.message);
+    } else {
+      state.updates = await api(`/api/updates/${action}`, {method: "POST"});
+    }
+  } catch (error) {
+    state.updateError = error.message;
+  } finally {
+    updateAction = "";
+    paintUpdates();
+    scheduleUpdateStatus();
+  }
 }
 
 function nativeWorkspacePicker() {
@@ -483,12 +622,13 @@ function credentialStatus(config) {
 
 function settingsPage() {
   const config = state.settings || {};
-  const shortcuts = [["workspace", "稿件库"], ["preferences", "使用偏好"], ["provider", "模型连接"], ["inbox", "PDF 收件夹"], ["mail", "邮箱订阅"]];
+  const shortcuts = [["workspace", "稿件库"], ["preferences", "使用偏好"], ["updates", "软件更新"], ["provider", "模型连接"], ["inbox", "PDF 收件夹"], ["mail", "邮箱订阅"]];
   return `${heading("模型与设置", "管理稿件库、界面偏好、模型连接和邮箱订阅。")}
     <nav class="settings-shortcuts actions" aria-label="设置分区">${shortcuts.map(([section, label]) => `<button type="button" class="button" data-action="jump-settings" data-section="${section}">${label}</button>`).join("")}</nav>
     <div class="settings-stack">
     <section class="panel" id="workspace-settings" tabindex="-1" aria-labelledby="workspace-settings-title">${workspaceSettingsContent()}</section>
     ${preferencesCard()}
+    ${updatesCard()}
     <div class="items-grid"><section class="panel" id="provider-settings" tabindex="-1"><header class="panel-header"><h2>模型连接</h2>${config.model ? `<span class="status ${config.is_remote ? "due" : "active"}">${config.is_remote ? "远程端点" : "本地端点"}</span>` : '<span class="status">未配置</span>'}</header><div class="panel-body"><form id="settings-form" class="settings-stack"><div class="form-grid">
     <label class="form-field">服务类型<select id="provider-select" name="provider">${options(Object.fromEntries(Object.entries(providers).map(([key, [label]]) => [key, label])), config.provider || "ollama")}</select></label>
     <label class="form-field">请求超时（秒）<input name="timeout" type="number" min="5" max="600" value="${html(config.timeout || 120)}" required></label>
@@ -583,8 +723,35 @@ function preferencesCard() {
   </section>`;
 }
 
+function updatesCard() {
+  const preferences = state.preferences;
+  return `<section class="panel" id="updates-settings" tabindex="-1" aria-labelledby="updates-title">
+    <header class="panel-header"><h2 id="updates-title">软件更新</h2><span class="small muted" id="update-checked-at"></span></header>
+    <div class="panel-body settings-stack">
+      <div class="update-versions"><span>当前版本 <strong id="update-current-version">—</strong></span><span>GitHub 最新版本 <strong id="update-latest-version">—</strong></span></div>
+      <p class="notice" id="update-status" role="status"></p>
+      <div id="update-progress" class="work-progress" hidden><progress max="1" aria-label="更新下载进度"></progress><span class="small muted"></span></div>
+      <div class="actions" id="update-actions">
+        <button type="button" class="button" data-action="updates-check" hidden>${icon("retry", 16)}检查更新</button>
+        <button type="button" class="button" data-action="updates-refresh" hidden>${icon("retry", 16)}重新读取状态</button>
+        <button type="button" class="button primary" data-action="updates-download" hidden>${icon("download", 16)}下载更新</button>
+        <button type="button" class="button primary" data-action="updates-install" hidden>${icon("check", 16)}退出并安装</button>
+        <a class="button" id="update-release-link" href="${updateReleasePage}/latest" target="_blank" rel="noopener noreferrer">查看发行说明 ${icon("external", 15)}</a>
+      </div>
+      <p class="hint" id="update-install-help" hidden>请在已安装的 ReviewDesk 窗口中安装更新。</p>
+      <form id="update-preferences-form" class="settings-stack" hidden>
+        <label class="check"><input name="check_updates_on_start" type="checkbox"${preferences.check_updates_on_start ? " checked" : ""}>启动时检查 GitHub 更新</label>
+        <label class="check"><input name="download_updates_automatically" type="checkbox"${preferences.download_updates_automatically ? " checked" : ""}>发现新版本后自动下载</label>
+        <p class="hint">下载完成后，由你确认退出并安装。</p>
+        <div class="actions"><button type="submit" class="button">保存更新偏好</button></div>
+        <p class="notice error" data-form-error hidden></p>
+      </form>
+    </div>
+  </section>`;
+}
+
 function focusSettingsSection(section) {
-  if (["workspace", "preferences", "provider", "inbox", "mail"].includes(section)) {
+  if (["workspace", "preferences", "updates", "provider", "inbox", "mail"].includes(section)) {
     document.getElementById(`${section}-settings`)?.focus();
   }
 }
@@ -596,6 +763,8 @@ function readPreferences(value) {
     show_status_bar: typeof value?.show_status_bar === "boolean" ? value.show_status_bar : defaultPreferences.show_status_bar,
     theme: Object.hasOwn(themeOptions, value?.theme) ? value.theme : defaultPreferences.theme,
     appearance: Object.hasOwn(appearanceOptions, value?.appearance) ? value.appearance : defaultPreferences.appearance,
+    check_updates_on_start: typeof value?.check_updates_on_start === "boolean" ? value.check_updates_on_start : defaultPreferences.check_updates_on_start,
+    download_updates_automatically: typeof value?.download_updates_automatically === "boolean" ? value.download_updates_automatically : defaultPreferences.download_updates_automatically,
   };
 }
 
@@ -1199,7 +1368,10 @@ function renderMain() {
   main.setAttribute("aria-busy", "false");
   main.innerHTML = state.route === "library" ? library() : state.route === "deadlines" ? deadlines() : state.route === "settings" ? settingsPage() : state.route === "manuscript" ? manuscriptPage() : overview();
   wireReader(position);
-  if (state.route === "settings") paintMailSettings();
+  if (state.route === "settings") {
+    paintMailSettings();
+    paintUpdates();
+  }
 }
 
 function readerView() {
@@ -1548,6 +1720,7 @@ async function route() {
         main.inert = false;
         focusSettingsSection(new URLSearchParams(rawQuery).get("section"));
         refreshWorkspace();
+        refreshUpdateStatus();
         scheduleMailStatus();
       }
       schedulePoll();
@@ -2457,6 +2630,10 @@ const actionHandlers = {
   import: () => importModal(),
   "jump-settings": control => focusSettingsSection(control.dataset.section),
   "workspace-refresh": () => refreshWorkspace(),
+  "updates-check": () => runUpdateAction("check"),
+  "updates-refresh": () => refreshUpdateStatus(),
+  "updates-download": () => runUpdateAction("download"),
+  "updates-install": () => runUpdateAction("install"),
   "workspace-pick-directory": pickWorkspaceDirectory,
   "workspace-cancel": async control => {
     control.disabled = true;
@@ -2537,6 +2714,11 @@ document.addEventListener("click", async event => {
   if (action === "workspace-settings-link" && state.route === "settings" && document.querySelector("#workspace-settings")) {
     event.preventDefault();
     focusSettingsSection("workspace");
+    return;
+  }
+  if (action === "updates-settings-link" && state.route === "settings" && document.querySelector("#updates-settings")) {
+    event.preventDefault();
+    focusSettingsSection("updates");
     return;
   }
   try {
@@ -2663,6 +2845,17 @@ document.addEventListener("submit", event => {
     form.querySelector("[data-preferences-read-error]")?.remove();
     paintWorkspaceStatusBar();
     toastMessage("使用偏好已保存。");
+  });
+  if (form.id === "update-preferences-form") handleForm(event, async () => {
+    const fields = form.elements;
+    const preferences = await api("/api/preferences", {method: "PUT", body: {
+      check_updates_on_start: fields.check_updates_on_start.checked,
+      download_updates_automatically: fields.download_updates_automatically.checked,
+    }});
+    state.preferences = readPreferences(preferences);
+    fields.check_updates_on_start.checked = state.preferences.check_updates_on_start;
+    fields.download_updates_automatically.checked = state.preferences.download_updates_automatically;
+    toastMessage("更新偏好已保存。");
   });
   if (form.id === "inbox-settings-form") handleForm(event, async () => {
     const path = form.elements.path.value.trim();
@@ -3029,14 +3222,19 @@ document.querySelector(".skip-link").addEventListener("click", event => {
   main.focus();
 });
 window.addEventListener("pywebviewready", paintNativeWorkspacePickers);
+window.addEventListener("pywebviewready", paintUpdates);
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) refreshWorkspace();
+  if (!document.hidden) {
+    refreshWorkspace();
+    refreshUpdateStatus();
+  }
 });
 
 async function initialize() {
   applyAppearance();
   systemAppearance?.addEventListener("change", applyAppearance);
   refreshWorkspace();
+  refreshUpdateStatus();
   try {
     state.preferences = readPreferences(await api("/api/preferences", {signal: AbortSignal.timeout?.(3_000)}));
   } catch {

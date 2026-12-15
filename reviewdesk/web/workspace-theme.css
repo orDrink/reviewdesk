@@ -74,6 +74,13 @@ body[data-route="manuscript"] .workspace-ribbon {
 }
 
 .workspace-status-version, .workspace-status-activity { font-variant-numeric: tabular-nums; }
+
+.update-versions { display: flex; flex-wrap: wrap; gap: 6px 23px; font-variant-numeric: tabular-nums; }
+.update-versions strong { margin-inline-start: 3px; }
+#update-progress { font-variant-numeric: tabular-nums; }
+#update-progress progress { width: min(260px, 58vw); }
+#update-preferences-form { padding-block-start: 14px; border-top: 1px solid var(--inner-rule); }
+
 .workspace-connection {
   display: inline-flex;
   align-items: center;

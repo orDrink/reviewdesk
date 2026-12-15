@@ -8,7 +8,7 @@ ReviewDesk 是本机审稿工作区，可从 Windows 桌面应用或源码浏览
 
 ### Windows 桌面版
 
-1. 从发行页下载并运行 `ReviewDesk-Setup.exe`，按向导安装到当前 Windows 帐户。 [Windows x64 安装包](https://github.com/orDrink/reviewdesk/releases/download/v0.1.2/ReviewDesk-Setup.exe)
+1. 从发行页下载并运行 `ReviewDesk-Setup.exe`，按向导安装到当前 Windows 帐户。 [Windows x64 安装包](https://github.com/orDrink/reviewdesk/releases/download/v0.1.3/ReviewDesk-Setup.exe)
 2. 从开始菜单打开 **ReviewDesk**。首次启动时可选择原稿件库的 `data` 文件夹，或使用桌面版默认位置。
 3. 关闭窗口前请确认后台任务已完成。更换稿件库、校验安装包和备份的步骤见桌面版指南。 [桌面版安装说明](WINDOWS-DESKTOP.md)
 
@@ -20,7 +20,7 @@ ReviewDesk 是本机审稿工作区，可从 Windows 桌面应用或源码浏览
 
 ### 从源码启动浏览器版
 
-安装 **Python 3.11** 和 Windows Python 启动器，解压源码 ZIP，再从解压目录双击 `start.cmd`。首次启动会建立 `.venv` 并联网安装依赖。启动后可访问 `http://127.0.0.1:8765/`，退出时在启动窗口按 `Ctrl+C`。 [v0.1.2 源码 ZIP](https://github.com/orDrink/reviewdesk/releases/download/v0.1.2/ReviewDesk-v0.1.2-source.zip) · [Python Windows 下载](https://www.python.org/downloads/windows/)
+安装 **Python 3.11** 和 Windows Python 启动器，解压源码 ZIP，再从解压目录双击 `start.cmd`。首次启动会建立 `.venv` 并联网安装依赖。启动后可访问 `http://127.0.0.1:8765/`，退出时在启动窗口按 `Ctrl+C`。 [v0.1.3 源码 ZIP](https://github.com/orDrink/reviewdesk/releases/download/v0.1.3/ReviewDesk-v0.1.3-source.zip) · [Python Windows 下载](https://www.python.org/downloads/windows/)
 
 需要指定端口或数据目录时，在项目根目录打开 PowerShell，运行以下命令。请将示例路径换成自己的存放位置。
 
@@ -160,7 +160,7 @@ ReviewDesk 是本机审稿工作区，可从 Windows 桌面应用或源码浏览
 - **备份。** v0.1.1 起，在 **模型与设置 → 稿件库与备份** 中点 **下载备份**。ZIP 保存两个 SQLite 数据库、已入库附件和校验清单。未导入的下载文件请单独保存。API 密钥、邮箱授权码和桌面个性化设置由本机单独管理。
 - **恢复或更换目录。** 桌面版可在同一区域导入 ZIP、复制当前库、打开已有库或创建空库。恢复、复制和新建使用尚不存在的目录或现有空目录。操作成功后重启 ReviewDesk，核对状态栏或设置中的当前路径。复制完成后应重启再继续录入，原路径保留操作前后的原有数据。
 - **个性化与状态。** 在 **使用偏好** 设置启动页、PDF 默认缩放、浅色或深色模式，或让模式跟随系统。主题颜色可选普鲁士蓝、深青、梅紫和琥珀。底部状态栏显示本机连接、版本和工作区概况，详细路径及当前记录数可在设置查看。
-- **升级。** 在底部状态栏查看已安装的版本，到 GitHub 核对最新发布。桌面版先关闭程序，再手动运行新版安装程序。源码版可退出旧进程，把新源码解压到另一个目录，再指向原稿件库或恢复后的副本。 [最新发布](https://github.com/orDrink/reviewdesk/releases/latest)
+- **升级。** 从 v0.1.2 升级时，先关闭 ReviewDesk，再手动运行 v0.1.3 安装程序。Windows 安装版 v0.1.3 起默认在启动时检查并下载新版本。可在 **模型与设置 → 软件更新** 检查版本、调整自动下载设置。下载完成后，保存工作并点 **退出并安装**，确认后按 Windows 向导更新。源码版可退出旧进程，把新源码解压到另一个目录，再指向原稿件库或恢复后的副本。 [最新发布](https://github.com/orDrink/reviewdesk/releases/latest)
 - **共享。** 对外分享时使用所需的独立导出文件。源码发布和问题反馈使用虚构样例，并将数据库、原始稿件、没有脱敏的通知以及凭据留在批准的存放位置。
 
 以下是源码版的离线维护命令，也适用于 v0.1.0。先退出 ReviewDesk。若日常通过 `--data-dir` 或 `REVIEWDESK_DATA_DIR` 选择数据目录，备份时使用同一路径。 [桌面版维护命令](WINDOWS-DESKTOP.md#更新卸载与备份)
@@ -191,7 +191,7 @@ $reviewdeskDemo = Join-Path $env:TEMP 'reviewdesk-v012-demo'
 Invoke-RestMethod http://127.0.0.1:8766/api/health
 ```
 
-v0.1.2 的预期响应包含 `status: ok` 和 `version: 0.1.2`。升级源码版后若仍看到旧界面，可以在实际访问的端口调用同一路径，确认当前运行的版本。
+v0.1.3 的预期响应包含 `status: ok` 和 `version: 0.1.3`。升级源码版后若仍看到旧界面，可以在实际访问的端口调用同一路径，确认当前运行的版本。
 
 | 代码位置 | 职责 |
 | --- | --- |

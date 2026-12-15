@@ -32,6 +32,7 @@ class MailSubscription:
         self.password = ""
         self.requested = False
         self.running = False
+        self.paused = False
         self.generation = 0
         self.due = 0
         stored = state.mail_subscription()
@@ -119,9 +120,11 @@ class MailSubscription:
         while not self.stop.is_set():
             self.wake.clear()
             with self.lock:
-                timed = self.config["enabled"]
+                if self.stop.is_set():
+                    return
+                timed = self.config["enabled"] and not self.paused
                 delay = max(0, self.due - monotonic()) if timed else None
-                should_scan = self.requested or (timed and delay == 0)
+                should_scan = not self.paused and (self.requested or (timed and delay == 0))
                 if should_scan:
                     self.requested = False
                     self.running = True

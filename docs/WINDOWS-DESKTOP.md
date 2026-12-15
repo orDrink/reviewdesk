@@ -1,6 +1,6 @@
 # ReviewDesk Windows 桌面版
 
-[下载 v0.1.2 安装包](https://github.com/orDrink/reviewdesk/releases/download/v0.1.2/ReviewDesk-Setup.exe) · [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.1.2/ReviewDesk-Setup.sha256) · [发行说明](https://github.com/orDrink/reviewdesk/releases/tag/v0.1.2)
+[下载 v0.1.3 安装包](https://github.com/orDrink/reviewdesk/releases/download/v0.1.3/ReviewDesk-Setup.exe) · [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.1.3/ReviewDesk-Setup.sha256) · [发行说明](https://github.com/orDrink/reviewdesk/releases/tag/v0.1.3)
 
 ## 安装和打开
 
@@ -14,7 +14,7 @@
 
 ## 校验下载
 
-在安装包所在文件夹打开 PowerShell，运行以下命令。结果应与发行页的校验文件一致。 [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.1.2/ReviewDesk-Setup.sha256)
+在安装包所在文件夹打开 PowerShell，运行以下命令。结果应与发行页的校验文件一致。 [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.1.3/ReviewDesk-Setup.sha256)
 
 ```powershell
 Get-FileHash -Algorithm SHA256 -LiteralPath .\ReviewDesk-Setup.exe
@@ -22,7 +22,13 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\ReviewDesk-Setup.exe
 
 ## 更新、卸载与备份
 
-桌面版采用手动升级。先从底部状态栏确认版本，再查看 GitHub 上的最新发布。下载新版安装程序，关闭 ReviewDesk 后运行。程序文件与稿件库分开存放。卸载移除软件及快捷方式，稿件库和桌面设置留在本机。 [最新发布](https://github.com/orDrink/reviewdesk/releases/latest)
+从 v0.1.2 升级时，请先关闭 ReviewDesk，再手动运行 v0.1.3 安装程序。程序文件与稿件库分开存放，升级后可继续使用原有稿件库。 [v0.1.3 安装包](https://github.com/orDrink/reviewdesk/releases/download/v0.1.3/ReviewDesk-Setup.exe)
+
+安装 v0.1.3 后，可前往 **模型与设置 → 软件更新** 检查版本并查看下载进度。默认在每次启动时检查新版本，发现新版后自动下载更新包，可在同一处关闭这两项设置。应用通过 HTTPS 请求 ReviewDesk 的 GitHub Release，校验安装包大小和 SHA-256 后才显示 **退出并安装**。
+
+保存审稿意见并等待后台任务完成，点 **退出并安装**，在确认窗口中继续。ReviewDesk 退出后，Windows 安装向导会打开。遇到 GitHub 连通问题时，也可从发行页下载安装程序，关闭应用后手动运行。卸载会移除软件及快捷方式，保留稿件库和桌面设置。 [最新发布](https://github.com/orDrink/reviewdesk/releases/latest)
+
+发布供应用内更新使用的稳定版时，标签采用 `v主版本.次版本.修订号`，附件使用 `ReviewDesk-Setup.exe` 和 `ReviewDesk-Setup.sha256`。校验文件包含安装包的 SHA-256 和文件名，格式与 `sha256sum` 的输出一致。
 
 打开 **模型与设置 → 稿件库与备份**，查看当前保存位置和库内记录数。
 
@@ -45,4 +51,4 @@ Start-Process -FilePath $app -ArgumentList '--restore', '"D:\备份\reviewdesk.z
 
 ## 许可与对应源码
 
-ReviewDesk 软件以 GNU Affero 通用公共许可证第 3 版发布。发行材料提供 v0.1.2 项目源码和构建脚本，以及 PyMuPDF 1.28.2 和 MuPDF 1.28.2 的对应源码链接。 [许可证全文](../LICENSE) · [源码下载](../README.md#许可与对应源码)
+ReviewDesk 软件以 GNU Affero 通用公共许可证第 3 版发布。发行材料提供 v0.1.3 项目源码和构建脚本，以及 PyMuPDF 1.28.2 和 MuPDF 1.28.2 的对应源码链接。 [许可证全文](../LICENSE) · [源码下载](../README.md#许可与对应源码)

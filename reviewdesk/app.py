@@ -31,6 +31,7 @@ from .state import WorkflowState
 from .storage import MAX_PDF_RENDER_WIDTH, FinalReviewChanged, Storage
 from .revisions import ROLES
 from .storage_imports import UploadInput, pasted_notification
+from .updates import UpdateManager
 from .workspace import Workspace, WorkspaceBusy, WorkspaceUnavailable
 
 
@@ -121,6 +122,8 @@ class Preferences(BaseModel):
     show_status_bar: StrictBool | None = None
     theme: Literal["navy", "teal", "plum", "amber"] | None = None
     appearance: Literal["system", "light", "dark"] | None = None
+    check_updates_on_start: StrictBool | None = None
+    download_updates_automatically: StrictBool | None = None
 
 
 class Interrupted(Exception):
@@ -469,10 +472,11 @@ def workspace_operation(operation, *args):
 
 def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = None,
                start_mail: bool = True, workspace_profile: Path | None = None,
-               workspace_can_switch: bool = True) -> FastAPI:
+               workspace_can_switch: bool = True, updater: UpdateManager | None = None) -> FastAPI:
     directory = Path(data_dir or os.environ.get("REVIEWDESK_DATA_DIR") or DEFAULT_DATA_DIR).resolve()
     desk = Desk(directory, inbox_dir)
     workspace = Workspace(desk, directory, workspace_profile, workspace_can_switch)
+    desk.workspace = workspace
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -482,8 +486,17 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
         if start_mail:
             desk.mail.start()
         try:
+            if updater is not None:
+                try:
+                    preferences = workspace.preferences()
+                    if preferences["check_updates_on_start"]:
+                        updater.start_check(auto_download=preferences["download_updates_automatically"])
+                except (OSError, ValueError):
+                    LOG.warning("Could not start the application update check.")
             yield
         finally:
+            if updater is not None:
+                updater.close()
             if start_mail:
                 desk.mail.close()
             for job_id in list(desk.events):
@@ -600,6 +613,27 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
     @app.put("/api/preferences")
     def save_preferences(form: Preferences):
         return workspace_operation(workspace.save_preferences, form.model_dump(exclude_none=True))
+
+    @app.get("/api/updates")
+    def update_status():
+        if updater is None:
+            return {"enabled": False, "current_version": __version__, "latest_version": "", "state": "idle",
+                    "downloaded_bytes": 0, "total_bytes": 0, "checked_at": "", "release_url": "",
+                    "message": "应用内更新在 Windows 安装版中可用。"}
+        return updater.status()
+
+    @app.post("/api/updates/check", status_code=202)
+    def check_for_updates():
+        if updater is None:
+            raise HTTPException(403, "应用内更新在 Windows 安装版中可用。")
+        preferences = workspace_operation(workspace.preferences)
+        return updater.start_check(auto_download=preferences["download_updates_automatically"])
+
+    @app.post("/api/updates/download", status_code=202)
+    def download_update():
+        if updater is None:
+            raise HTTPException(403, "应用内更新在 Windows 安装版中可用。")
+        return updater.start_download()
 
     @app.get("/api/manuscripts")
     def manuscripts(q: str = Query(default="", max_length=500), status: str = Query(default="", max_length=30)):

@@ -14,7 +14,8 @@ from .storage import Storage
 
 
 PREFERENCES = {"landing": "overview", "pdf_zoom": 100, "show_status_bar": True,
-               "theme": "navy", "appearance": "system"}
+               "theme": "navy", "appearance": "system",
+               "check_updates_on_start": True, "download_updates_automatically": True}
 LANDINGS = ("overview", "library", "deadlines")
 PDF_ZOOMS = range(40, 221, 20)
 
@@ -65,11 +66,15 @@ def _preferences(configuration):
     show_status_bar = raw.get("show_status_bar")
     theme = raw.get("theme")
     appearance = raw.get("appearance")
+    check_updates = raw.get("check_updates_on_start")
+    auto_download = raw.get("download_updates_automatically")
     return {"landing": landing if landing in LANDINGS else PREFERENCES["landing"],
             "pdf_zoom": zoom if type(zoom) is int and zoom in PDF_ZOOMS else PREFERENCES["pdf_zoom"],
             "show_status_bar": show_status_bar if isinstance(show_status_bar, bool) else PREFERENCES["show_status_bar"],
             "theme": theme if theme in ("navy", "teal", "plum", "amber") else PREFERENCES["theme"],
-            "appearance": appearance if appearance in ("system", "light", "dark") else PREFERENCES["appearance"]}
+            "appearance": appearance if appearance in ("system", "light", "dark") else PREFERENCES["appearance"],
+            "check_updates_on_start": check_updates if isinstance(check_updates, bool) else PREFERENCES["check_updates_on_start"],
+            "download_updates_automatically": auto_download if isinstance(auto_download, bool) else PREFERENCES["download_updates_automatically"]}
 
 
 class Workspace:
@@ -84,10 +89,13 @@ class Workspace:
         self.request_lock = Lock()
         self.writes = 0
         self.snapshotting = False
+        self.updating = False
 
     @contextmanager
     def write_request(self):
         with self.request_lock:
+            if self.updating:
+                raise WorkspaceBusy("正在退出以安装更新，请完成安装后再打开审稿台。")
             if self.snapshotting:
                 raise WorkspaceBusy("正在备份或复制工作区，请在操作完成后重试。")
             self.writes += 1
@@ -100,6 +108,8 @@ class Workspace:
     @contextmanager
     def _snapshot(self):
         with self.request_lock:
+            if self.updating:
+                raise WorkspaceBusy("正在退出以安装更新，请完成安装后再打开审稿台。")
             if self.snapshotting or self.writes:
                 raise WorkspaceBusy("工作区正在保存数据，请稍后重试。")
             self.snapshotting = True
@@ -124,12 +134,33 @@ class Workspace:
     def _switch(self):
         if not self.can_switch:
             raise WorkspaceUnavailable("当前启动方式的工作区由启动参数指定，请在启动时设置 --data-dir。")
-        if not self.operation_lock.acquire(blocking=False):
-            raise WorkspaceBusy("正在处理另一项工作区操作，请稍后重试。")
+        with self.request_lock:
+            if self.updating:
+                raise WorkspaceBusy("正在退出以安装更新，请完成安装后再打开审稿台。")
+            if not self.operation_lock.acquire(blocking=False):
+                raise WorkspaceBusy("正在处理另一项工作区操作，请稍后重试。")
         try:
             yield
         finally:
             self.operation_lock.release()
+
+    def begin_update_install(self):
+        """Pause new workspace writes and mail scans after confirming all jobs are idle."""
+        with self._snapshot():
+            with self.request_lock:
+                if not self.operation_lock.acquire(blocking=False):
+                    raise WorkspaceBusy("请等稿件库操作完成后再安装更新。")
+                self.updating = True
+                self.desk.mail.paused = True
+                self.operation_lock.release()
+
+        def resume():
+            with self.desk.mail.lock, self.request_lock:
+                self.updating = False
+                self.desk.mail.paused = False
+                self.desk.mail.wake.set()
+
+        return resume
 
     def _active_jobs(self):
         with self.desk.state.connect() as database:

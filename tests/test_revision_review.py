@@ -110,7 +110,8 @@ class RevisionReviewTest(unittest.TestCase):
         self.assertNotIn("Instrument precision", str(calls["review_block"]))
         synthesis = calls["synthesize_review"]
         self.assertIn("Previous p. 2", synthesis["revision_comparison"]["synopses"][0])
-        self.assertIn("Please evaluate repeatability", synthesis["revision_comparison"]["prior_review"])
+        self.assertNotIn("prior_review", synthesis["revision_comparison"])
+        self.assertNotIn("Please evaluate repeatability", str(calls))
         self.assertEqual(synthesis["supporting_evidence"][0]["file"], "appendix.pdf")
         self.assertIn("Revision Assessment", output["review"]["markdown"])
         self.assertIn("addresses part of the previous concern", output["review"]["markdown"])

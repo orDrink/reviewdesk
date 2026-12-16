@@ -31,6 +31,8 @@ $options = @(
     '--workpath', (Join-Path $buildRoot 'work')
     '--distpath', $appRoot
     '--icon', $icon
+    '--add-data', "$(Join-Path $root 'reviewdesk/ocr_worker.py'):reviewdesk"
+    '--add-data', "$(Join-Path $root 'reviewdesk/ocr_windows.json'):reviewdesk"
     '--add-data', "${assets}:reviewdesk/web"
     '--add-data', "${icon}:reviewdesk/web"
     '--collect-submodules', 'uvicorn'

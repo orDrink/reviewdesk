@@ -102,6 +102,7 @@ const state = {
   workspace: null,
   workspaceError: "",
   updates: null,
+  ocr: null,
   updateError: "",
   preferences: {...defaultPreferences},
   preferencesError: "",
@@ -622,13 +623,21 @@ function credentialStatus(config) {
 
 function settingsPage() {
   const config = state.settings || {};
-  const shortcuts = [["workspace", "稿件库"], ["preferences", "使用偏好"], ["updates", "软件更新"], ["provider", "模型连接"], ["inbox", "PDF 收件夹"], ["mail", "邮箱订阅"]];
+  const shortcuts = [["workspace", "稿件库"], ["preferences", "使用偏好"], ["updates", "软件更新"], ["ocr", "本地 OCR"], ["provider", "模型连接"], ["inbox", "PDF 收件夹"], ["mail", "邮箱订阅"]];
   return `${heading("模型与设置", "管理稿件库、界面偏好、模型连接和邮箱订阅。")}
     <nav class="settings-shortcuts actions" aria-label="设置分区">${shortcuts.map(([section, label]) => `<button type="button" class="button" data-action="jump-settings" data-section="${section}">${label}</button>`).join("")}</nav>
     <div class="settings-stack">
     <section class="panel" id="workspace-settings" tabindex="-1" aria-labelledby="workspace-settings-title">${workspaceSettingsContent()}</section>
     ${preferencesCard()}
     ${updatesCard()}
+    <section class="panel" id="ocr-settings" tabindex="-1" aria-labelledby="ocr-title">
+      <header class="panel-header"><h2 id="ocr-title">本地 OCR</h2><span class="small muted" id="ocr-source"></span></header>
+      <div class="panel-body settings-stack">
+        <p class="hint">补读扫描页和独立图片公式。组件按用户保存，升级软件或切换稿件库后仍可使用。</p>
+        <div class="settings-stack" data-ocr-controls>正在检测组件…</div>
+        <p class="hint">安装和识别均不上传稿件。授权远程审稿或翻译后，所需转写文本会随正文发送。发送原页图片需另行勾选。</p>
+      </div>
+    </section>
     <div class="items-grid"><section class="panel" id="provider-settings" tabindex="-1"><header class="panel-header"><h2>模型连接</h2>${config.model ? `<span class="status ${config.is_remote ? "due" : "active"}">${config.is_remote ? "远程端点" : "本地端点"}</span>` : '<span class="status">未配置</span>'}</header><div class="panel-body"><form id="settings-form" class="settings-stack"><div class="form-grid">
     <label class="form-field">服务类型<select id="provider-select" name="provider">${options(Object.fromEntries(Object.entries(providers).map(([key, [label]]) => [key, label])), config.provider || "ollama")}</select></label>
     <label class="form-field">请求超时（秒）<input name="timeout" type="number" min="5" max="600" value="${html(config.timeout || 120)}" required></label>
@@ -750,8 +759,65 @@ function updatesCard() {
   </section>`;
 }
 
+let ocrTimer, ocrRevision = 0;
+
+function paintOCR() {
+  const data = state.ocr;
+  if (!data) return;
+  const source = document.getElementById("ocr-source");
+  if (source) source.textContent = ({managed: "独立运行环境", legacy: "已复用旧版组件", custom: "自定义环境"})[data.source] || "";
+  const option = document.querySelector("#workflow-pdf-options");
+  const input = option?.querySelector('[name="local_ocr"]');
+  if (input && input.disabled === data.available) {
+    input.disabled = !data.available;
+    input.closest("label").hidden = !data.available;
+    input.checked = data.available && !option.hidden;
+    input.dispatchEvent(new Event("change", {bubbles: true}));
+  }
+  const failed = data.state === "error";
+  const size = formattedBytes(data.total_bytes);
+  const downloading = data.state === "downloading";
+  const progress = downloading ? `value="${data.downloaded_bytes}" max="${data.total_bytes}"` : "";
+  const controls = [];
+  if (data.busy) {
+    if (data.state !== "cancelling") controls.push('<button type="button" class="button" data-action="ocr-cancel">取消</button>');
+  } else if (data.available || data.source === "custom") {
+    controls.push('<button type="button" class="button" data-action="ocr-check">运行自检</button>');
+  } else if (data.supported) {
+    const label = failed ? "重新安装 OCR" : data.state === "cancelled" ? "继续安装 OCR" : "一键安装 OCR";
+    controls.push(`<button type="button" class="button primary" data-action="ocr-install">${icon("download", 16)}${label}</button>`);
+  }
+  for (const area of document.querySelectorAll("[data-ocr-controls]")) {
+    area.hidden = Boolean(area.closest("#workflow-form") && data.available);
+    area.innerHTML = `<p role="status" class="notice${failed ? " error" : ""}">${html(data.message)}</p>
+      ${data.busy ? `<div class="work-progress"><progress ${progress} aria-label="OCR 组件安装进度"></progress><span class="small muted">${downloading ? formattedBytes(data.downloaded_bytes) + " / " + size : ""}</span></div>` : ""}
+      ${data.supported && !data.available && !data.busy ? `<p class="hint">首次从 Python 官网、PyPI 和 GitHub 下载约 ${size}，需 1 GB 可用空间。可跳过安装，仅使用 PDF 文字层。</p>` : ""}
+      ${controls.length ? `<div class="actions">${controls.join("")}</div>` : ""}`;
+  }
+}
+
+async function refreshOCR(action = "") {
+  clearTimeout(ocrTimer);
+  const revision = ++ocrRevision;
+  try {
+    const data = await api("/api/ocr" + (action ? "/" + action : ""), action ? {method: "POST"} : {});
+    if (revision !== ocrRevision) return;
+    state.ocr = data;
+    paintOCR();
+    if (data.busy && document.querySelector("[data-ocr-controls]")) {
+      ocrTimer = setTimeout(() => refreshOCR(), 900);
+    }
+  } catch (error) {
+    if (revision !== ocrRevision) return;
+    for (const area of document.querySelectorAll("[data-ocr-controls]")) {
+      area.hidden = false;
+      area.innerHTML = `<p class="notice error" role="alert">${html(error.message)}</p><div class="actions"><button class="button" type="button" data-action="ocr-refresh">重新读取 OCR 状态</button></div>`;
+    }
+  }
+}
+
 function focusSettingsSection(section) {
-  if (["workspace", "preferences", "updates", "provider", "inbox", "mail"].includes(section)) {
+  if (["workspace", "preferences", "updates", "ocr", "provider", "inbox", "mail"].includes(section)) {
     document.getElementById(`${section}-settings`)?.focus();
   }
 }
@@ -1180,15 +1246,105 @@ function translationPane() {
   return `<section class="panel translation"><header class="panel-header"><div><h2>译文</h2><p class="hint translation-version-label">${html([translationScopeNames[scope], artifact.language].filter(Boolean).join(" · "))}</p></div><div class="actions translation-controls">${artifactSelector(versions, "选择翻译版本")}${startFront}${startFull}</div></header><div class="panel-body"><div class="actions translation-exports">${artifactExports(artifact.id, ["md", "pdf", "docx"])}</div>${limitNotice}${summary}${body}${summary || body ? "" : '<p class="notice">该版本没有可显示的译文。</p>'}</div></section>`;
 }
 
+const reviewDepthNames = {quick: "快速审稿", standard: "标准审稿", deep: "深度审稿"};
+const depthNotes = {
+  quick: "通读和汇总，适合初筛",
+  standard: "逐条查证，按需核对计算",
+  deep: "三项独立审读，再复核决策"
+};
+function depthPicker() {
+  return `<fieldset class="depth-picker wide"><legend>审稿深度</legend><div>${Object.entries(reviewDepthNames).map(([key,label]) =>
+    `<label><input type="radio" name="review_depth" value="${key}"${key === "standard" ? " checked" : ""}><strong>${label}</strong><small>${depthNotes[key]}</small></label>`).join("")}</div>
+    <p class="hint" id="depth-hint" aria-live="polite">标准模式通常需要 4–6 次模型请求。长稿、补充材料、翻译及重试会增加用量。</p></fieldset>`;
+}
+
+function reviewProcess(artifact) {
+  const c = artifact?.data?.coverage;
+  if (!c?.review_depth) return "";
+  const plan = c.study_map, counts = c.audit_counts || {}, u = c.api_usage || {};
+  const fmt = n => Number(n || 0).toLocaleString("zh-CN");
+  const total = u.reported ? `${fmt(u.total)} tokens${u.reported < u.requests ? "（部分请求）" : ""}` : "未返回 token 用量";
+  const phases = {study_map:"研究结构", review_block:"正文审读", challenge_findings:"反证复核", synthesize_review:"汇总与决策", editor_check:"独立复核", summarize_support:"补充材料", summarize_revision:"版本对照", compress_review:"证据汇总", translate:"全文翻译", translate_front_matter:"摘要翻译"};
+  const labels = {keep:"保留", narrow:"收窄表述", duplicate:"重复", refuted:"反证排除", uncertain:"待人工判断", unassessed:"超出复核范围"};
+  const breakdown = Object.entries(labels).filter(([k]) => counts[k]).map(([k,label]) => `${label} ${fmt(counts[k])}`).join("　");
+  const adjust = c.decision_adjustment;
+  return `<div class="review-process">
+    <div class="review-process-line"><strong>${html(reviewDepthNames[c.review_depth])}</strong><span>${fmt(u.requests)} 次请求</span><span>${total}</span><span>工作流 ${fmt(c.workflow_seconds)} 秒</span>${c.read_cache_hit ? "<span>已复用本地解析</span>" : ""}</div>
+    ${breakdown ? `<p class="hint">候选意见复核　${breakdown}</p>` : ""}
+    ${c.corrected_pages ? `<p class="hint">根据唯一匹配的原文校正了 ${fmt(c.corrected_pages)} 条引文的页码。</p>` : ""}
+    ${adjust ? `<p class="notice">决策核对　${html(reportDecisions[adjust.from])} → ${html(reportDecisions[adjust.to])}。${html(adjust.reason)}</p>` : ""}
+    ${c.editor_check?.reason_zh ? `<p class="hint">独立复核　${html(c.editor_check.reason_zh)}</p>` : ""}
+    ${plan ? `<details><summary>研究结构和主要假设</summary><dl>${[["objective","研究问题"],["design","方法设计"],["main_claim","核心结论"],["assumptions","前提假设"]].filter(([k])=>plan[k]).map(([k,l])=>`<dt>${l}</dt><dd>${html(plan[k])}</dd>`).join("")}</dl></details>` : ""}
+    <details><summary>API 用量与处理时间</summary>
+      <p class="hint">本文解析 ${fmt(c.read_seconds)} 秒。工作流单独计时，包含请求等待，并行请求的耗时会重叠。</p>
+      ${u.reported ? `<p class="hint">输入 ${fmt(u.input)}　输出 ${fmt(u.output)}　缓存命中 ${fmt(u.cached)}　返回用量 ${fmt(u.reported)} / ${fmt(u.requests)} 次</p>` : ""}
+      <div class="usage-table"><table><thead><tr><th>阶段</th><th>请求</th><th>输入</th><th>输出</th><th>累计秒</th></tr></thead><tbody>${Object.entries(u.stages || {}).map(([key,x])=>`<tr><td>${html(phases[key] || key)}</td><td>${fmt(x.requests)}</td><td>${x.reported ? fmt(x.input) : "—"}</td><td>${x.reported ? fmt(x.output) : "—"}</td><td>${(Number(x.request_ms)/1000).toFixed(1)}</td></tr>`).join("")}</tbody></table></div>
+      <p class="hint">仅统计服务商返回的 token 数，结算以服务商账单为准。</p>
+    </details></div>`;
+}
+
+function auditDetails(issue) {
+  if (!issue.audit_status) return "";
+  const status = issue.editor_hold ? "定稿核查存疑，需人工确认" : ({keep:"复核保留",narrow:"已收窄表述",duplicate:"与其他意见重复",uncertain:"需人工判断",unassessed:"未单独复核"})[issue.audit_status] || "核查依据";
+  const jump = issue.audit_page && files().some(f=>f.kind === "pdf" && f.id === state.artifact?.file_id);
+  return `<details class="review-quote"><summary>${status}</summary><p class="hint">${html(issue.audit_basis || "未获得独立核查依据，请对照原文。")}</p>
+    ${issue.reported_page ? `<p class="hint">原报第 ${Number(issue.reported_page)} 页，依据原句校正为第 ${Number(issue.page)} 页。</p>` : ""}
+    ${issue.audit_quote ? `<blockquote>${html(issue.audit_quote)}</blockquote>` : ""}
+    ${jump ? `<button class="text-button" type="button" data-action="open-pdf" data-id="${html(state.artifact.file_id)}" data-page="${Number(issue.audit_page)}">核对第 ${Number(issue.audit_page)} 页</button>` : ""}</details>`;
+}
+
+function readingDetails(artifact) {
+  const c = artifact?.data?.coverage;
+  if (!c?.review_blocks) return "";
+  const link = n => `<button type="button" class="text-button" data-action="open-pdf" data-id="${html(artifact.file_id)}" data-page="${Number(n)}">第 ${Number(n)} 页</button>`;
+  const list = (label, numbers) => numbers?.length ? `<p>${label}　${numbers.map(link).join("、")}</p>` : "";
+  const formulaList = c.formula_ocr || [];
+  const arithmetic = c.arithmetic_checks || [];
+  const contradicted = (artifact.data.issues || []).filter(item => item.contradicted);
+  const blocked = formulaList.filter(item => item.conflict).length;
+  const caution = arithmetic.length || c.ocr_failed_pages?.length || c.ocr_unavailable || c.low_text_pages?.length ||
+    c.unseen_figure_pages?.length || c.attachment_link_pages?.length || c.legacy_math_pages?.length ||
+    c.formula_image_pages?.some(n => !formulaList.some(item => item.page === n));
+  const mode = c.full_text_check ? "全文交叉核对" : c.review_blocks === 1 ? "所选正文一次审读" : `分 ${Number(c.review_blocks)} 段审读后汇总`;
+  const group = (label, numbers) => numbers?.length ? `<details class="spaced"><summary>${label}（${numbers.length} 页）</summary><p>${numbers.map(link).join("、")}</p></details>` : "";
+  const images = c.vision_pages?.length ? `已附 ${c.vision_pages.length} 页原图` : "未发送页图";
+  return `<details class="reading-check spaced" ${caution ? "open" : ""}><summary class="small">${mode} · ${images}${caution ? " · 有页面待核读" : ""}</summary>
+    <div class="hint spaced">匹配仅表明引文出现在提取文本中。公式上下标、矩阵、图表曲线和 OCR 数值仍需对照原页。
+    ${c.ocr_unavailable ? "<p>本地 OCR 暂不可用，已保留原有文字层。</p>" : ""}
+    ${arithmetic.length ? `<details open><summary>数量与均值复算（${arithmetic.length} 处待核对）</summary>
+      <p>按表格首列为数量、第二列为总数试算。请核对列名、样本范围、单位和舍入方式。这里只列线索，不会自动写入意见。</p>
+      ${arithmetic.map(a=>`<p>${link(a.page)}　<strong>${html(a.if_same_units_and_population)}</strong></p><blockquote>${html(a.passage)}</blockquote>`).join("")}</details>` : ""}
+    ${c.excluded_review_pages?.length ? "<p>保留 PDF 原页码。封面、投稿系统附页、重复标记稿及作者回复等未计入正文审读页数。</p>" : ""}
+    ${contradicted.length ? `<details class="spaced"><summary>模型复核时排除的意见（${contradicted.length} 条）</summary><p>这些意见可能与原文冲突，未列入可选意见。请对照原文自行判断。</p>${contradicted.map(item => `<p>${link(item.page)}　${html(item.comment_zh || item.comment_en || item.comment)}</p>`).join("")}</details>` : ""}
+    ${list("仅有附件下载提示，需另行提供原件", c.attachment_link_pages)}
+    ${group("未发送原图的独立图页，请人工核读", c.unseen_figure_pages)}
+    ${group("旧版公式字体，分式和矩阵需对照原页", c.legacy_math_pages)}
+    ${group("已优先审读清稿，以下为重复标记稿", c.duplicate_marked_pages)}
+    ${group("已识别的作者回复，未作为当前正文", c.response_pages)}
+    ${group("已用于复核的作者回复摘录", c.response_excerpt_pages)}
+    ${group("PDF 内的补充材料", c.embedded_supplement_pages)}
+    ${group("已提供给模型核对的相关段落", c.cross_check_pages)}
+    ${group("未计入正文审读的全部页码", c.excluded_review_pages)}
+    ${list("疑似公式或数学表达式", c.math_pages)}
+    ${list("疑似图片公式", c.formula_image_pages)}
+    ${list("已用本地 OCR 补读", c.ocr_pages)}
+    ${list("文字较少或存在乱码", c.low_text_pages)}
+    ${list("OCR 失败、结果不一致或超出限制", c.ocr_failed_pages)}
+    ${list("已发送给模型的主稿页图", c.vision_pages)}
+    ${formulaList.length ? `<details class="spaced"><summary>公式识别记录（${formulaList.length} 条，${blocked} 条有分歧）</summary>
+      ${formulaList.map(item => `<p>${link(item.page)} ${html(item.label)} · ${item.conflict ? "识别有分歧，未采用此转写" : "已提供给模型，需复核"}<br><code style="overflow-wrap:anywhere">${html(item.latex)}</code></p>`).join("")}</details>` : ""}
+    </div></details>`;
+}
+
 function reviewEvidence(artifact) {
   const coverage = artifact?.data?.coverage;
   const unindexed = Number(coverage?.unindexed_pages || 0);
   const extracted = Number(coverage?.extracted_chars || 0);
   const truncated = Array.isArray(coverage?.truncated_pages) ? coverage.truncated_pages : [];
   const unverified = (artifact?.data?.issues || []).filter(issue => issue.verified === false);
-  const details = coverage?.total_pages ? `<p class="notice spaced">已审读 ${Number(coverage.reviewed_pages || 0)} / ${Number(coverage.total_pages)} 页，${Number(coverage.verified_issues || 0)} 条原文引用已匹配，${Number(coverage.pdf_located_issues || 0)} 条已定位到 PDF。${extracted > 0 ? `主稿共提取 ${extracted.toLocaleString("zh-CN")} 字符。` : ""}${coverage.missing_pages?.length ? `缺少文字层的页码为 ${html(coverage.missing_pages.join("、"))}。` : ""}${truncated.length ? `第 ${html(truncated.join("、"))} 页仅提取部分正文，请对照原稿核读。` : ""}${unindexed > 0 ? `${unindexed} 页超出了本次正文提取范围，需查阅原始 PDF。` : ""}</p>` : "";
+  const details = coverage?.total_pages ? `<p class="notice spaced">已审读 ${Number(coverage.reviewed_pages || 0)} / ${Number(coverage.total_pages)} 页，${Number(coverage.verified_issues || 0)} 条引文已匹配到提取文本，${Number(coverage.pdf_located_issues || 0)} 条已定位到 PDF。${extracted > 0 ? `主稿共提取 ${extracted.toLocaleString("zh-CN")} 字符。` : ""}${coverage.missing_pages?.length ? `缺少文字层的页码为 ${html(coverage.missing_pages.join("、"))}。` : ""}${truncated.length ? `第 ${html(truncated.join("、"))} 页仅提取部分正文，请对照原稿核读。` : ""}${unindexed > 0 ? `${unindexed} 页超出了本次正文提取范围，需查阅原始 PDF。` : ""}</p>` : "";
   const list = unverified.length ? `<details class="spaced"><summary class="small">待核验问题（${unverified.length}）</summary><p class="hint spaced">以下条目未匹配到可核验的原文，需对照原稿确认。</p><div class="issue-list">${unverified.map(issue => `<article class="issue"><div class="issue-meta"><span class="status minor">待核验</span>${issue.page ? `<span class="small muted">第 ${html(issue.page)} 页</span>` : ""}</div>${issue.category ? `<h3>${html(issue.category)}</h3>` : ""}<p>${html(issue.comment)}</p>${issue.quote ? `<blockquote>${html(issue.quote)}</blockquote>` : ""}${issue.request ? `<p>${html(issue.request)}</p>` : ""}</article>`).join("")}</div></details>` : "";
-  return `${details}${list}`;
+  return `${reviewProcess(artifact)}${details}${readingDetails(artifact)}${list}`;
 }
 
 function reportPane() {
@@ -1302,18 +1458,21 @@ function candidateCard(issue, session) {
     return `<div${session.display_language === "bilingual" ? ` lang="${language === "zh" ? "zh-CN" : "en"}"` : ""}>${session.display_language === "bilingual" ? `<span class="review-lang-label">${language === "zh" ? "中文" : "English"}</span>` : ""}<p>${html(message)}</p>${revision ? `<p class="review-request"${session.include_requests ? "" : " hidden"}><strong>${language === "zh" ? "建议修改 " : "Suggested revision "}</strong>${html(revision)}</p>` : ""}</div>`;
   }).join("");
   const index = html(issue.key);
-  return `<article class="review-candidate"><div class="review-candidate-meta"><label class="check review-candidate-check"><input type="checkbox" form="review-compose" name="review_issue" value="${index}"${session.selected.has(issue.key) ? " checked" : ""}><span class="status ${style}">${html(severityNames[issue.severity] || "意见")}</span><span class="review-candidate-category">${html(issue.category || (issue.source === "manual" ? "手工批注" : "审稿意见"))}</span></label><small class="muted">${html([issue.source === "manual" ? "手工" : "AI", where].filter(Boolean).join(" · "))}</small></div><div class="review-candidate-text${session.display_language === "bilingual" ? " paired" : ""}">${comment || '<p class="hint">该语言版本待补齐。</p>'}</div>${issue.quote ? `<details class="review-quote"><summary>原文证据</summary><blockquote>${html(issue.quote)}</blockquote></details>` : ""}</article>`;
+  return `<article class="review-candidate"><div class="review-candidate-meta"><label class="check review-candidate-check"><input type="checkbox" form="review-compose" name="review_issue" value="${index}"${session.selected.has(issue.key) ? " checked" : ""}><span class="status ${style}">${html(severityNames[issue.severity] || "意见")}</span><span class="review-candidate-category">${html(issue.category || (issue.source === "manual" ? "手工批注" : "审稿意见"))}</span></label><small class="muted">${html([issue.source === "manual" ? "手工" : issue.ocr_quote ? "AI · OCR 待核对" : "AI", where].filter(Boolean).join(" · "))}</small></div><div class="review-candidate-text${session.display_language === "bilingual" ? " paired" : ""}">${comment || '<p class="hint">该语言版本待补齐。</p>'}</div>${auditDetails(issue)}${issue.quote ? `<details class="review-quote"><summary>${issue.ocr_quote ? "OCR 引文，需对照原页" : "原文证据"}</summary><blockquote>${html(issue.quote)}</blockquote>${where && files().some(file => file.id === state.artifact?.file_id && file.kind === "pdf") ? `<button type="button" class="text-button" data-action="open-pdf" data-id="${html(state.artifact.file_id)}" data-page="${Number(issue.page)}">对照 PDF 第 ${Number(issue.page)} 页</button>` : ""}</details>` : ""}</article>`;
 }
 
 function reviewWorkbench(session) {
   const candidates = session.data.issues || [];
   const primary = candidates.filter(issue => issue.recommended);
-  const additional = candidates.filter(issue => !issue.recommended);
+  const extra = candidates.filter(issue => !issue.recommended);
+  const quantitative = issue => issue.source !== "manual" && /(?:公式|方程|矩阵|误差|式\s*[（(0-9]|\b(?:eqs?\.?|equations?|formula|matrix|derivative|metric)\b)/i.test([issue.category, issue.comment_zh, issue.comment_en].join(" "));
+  const checks = extra.filter(quantitative);
+  const additional = extra.filter(issue => !quantitative(issue));
   const hasSelection = session.selected.size > 0;
   const showZh = session.display_language !== "en";
   const showEn = session.display_language !== "zh";
   const selectedAdditions = additional.some(issue => session.selected.has(issue.key));
-  const candidateList = candidates.length ? `${primary.map(issue => candidateCard(issue, session)).join("")}${additional.length ? `<details class="review-additional"${selectedAdditions || !primary.length ? " open" : ""}><summary>其他候选意见（${additional.length}）</summary><div>${additional.map(issue => candidateCard(issue, session)).join("")}</div></details>` : ""}` : '<p class="hint">本版本还没有可选意见。可运行 AI 审稿，或从 PDF 批注起草。</p>';
+  const candidateList = candidates.length ? `${primary.map(issue => candidateCard(issue, session)).join("")}${checks.length ? `<details class="review-additional" open><summary>另请核对公式与定量问题（${checks.length}）</summary><p class="hint">以下候选未进入默认意见，核对原页后可勾选。</p>${checks.map(issue => candidateCard(issue, session)).join("")}</details>` : ""}${additional.length ? `<details class="review-additional"${selectedAdditions || !primary.length ? " open" : ""}><summary>其他候选意见（${additional.length}）</summary><div>${additional.map(issue => candidateCard(issue, session)).join("")}</div></details>` : ""}` : '<p class="hint">本版本还没有可选意见。可运行 AI 审稿，或从 PDF 批注起草。</p>';
   return `<div class="review-board">
     <section class="panel review-candidates"><header class="panel-header">
       <div><h2>候选意见</h2><p id="review-selection" class="hint" aria-live="polite">已选 ${session.selected.size} / ${candidates.length}</p></div>
@@ -1371,6 +1530,7 @@ function renderMain() {
   if (state.route === "settings") {
     paintMailSettings();
     paintUpdates();
+    refreshOCR();
   }
 }
 
@@ -2443,7 +2603,13 @@ async function workflowModal(mode, translationScope = "front_matter") {
   const defaultFile = explicitMain ? active : latestMainFile(eligible) || active || eligible[0];
   const fileLabel = file => [file.name, materialLabel(file), `${file.page_count} 页`].filter(Boolean).join(" · ");
   const translationFields = translate ? `<label class="form-field">翻译范围<select name="translation_scope">${options(translationScopeNames, translationScope)}</select></label>${formRow("译文语言", "language", "简体中文", 'required maxlength="40"')}` : "";
-  modal(`运行${name}`, `<form id="workflow-form"><p class="hint">${html(config.model)} · ${config.is_remote ? "远程服务" : "本机端点"}</p><div class="form-grid spaced"><label class="form-field wide">处理文件<select name="file_id">${eligible.map(file => option(file.id, fileLabel(file), defaultFile.id)).join("")}</select></label>${translationFields}${review ? `<label class="form-field">审稿模板<select id="job-template" name="template">${options(templateNames, "journal")}</select></label>${formRow("审稿意见语言", "review_language", "English", 'required maxlength="40"', !translate)}<div class="settings-stack wide" id="workflow-materials" hidden></div>` : ""}<label class="check wide"><input type="checkbox" name="allow_ai" required>我已确认期刊允许对该稿件使用所选 AI 服务。</label>${config.is_remote ? '<label class="check wide"><input type="checkbox" name="allow_remote" required><span id="workflow-remote-consent"></span></label>' : ""}</div>${submitRow(`开始${name}`)}</form>`);
+  const pdfOptions = `<div class="settings-stack wide" id="workflow-pdf-options">
+    ${review ? '<p class="hint">合并文件会优先审读清稿。识别出的作者回复仅供核对，任务完成后可在阅读详情中查看实际页码。</p>' : ""}
+    <label class="check"${config.local_ocr_available ? "" : " hidden"}><input type="checkbox" name="local_ocr"${config.local_ocr_available ? " checked" : " disabled"}><span>本地 OCR 补读扫描页和图片公式<br><small>识别在本机完成。识别有分歧的公式不作为正文发送。</small></span></label>
+    <div class="settings-stack" data-ocr-controls${config.local_ocr_available ? " hidden" : ""}>正在检测本地 OCR…</div>
+    ${review && config.supports_page_vision ? '<label class="check"><input type="checkbox" name="page_vision"><span>原页看图复核<br><small>额外发送最多 12 张主稿整页图给 DeepSeek，优先核对公式、图表和扫描页。可能含作者信息，并增加用量。</small></span></label>' : ""}
+  </div>`;
+  modal(`运行${name}`, `<form id="workflow-form"><p class="hint">${html(config.model)} · ${config.is_remote ? "远程服务" : "本机端点"}</p><div class="form-grid spaced"><label class="form-field wide">处理文件<select name="file_id">${eligible.map(file => option(file.id, fileLabel(file), defaultFile.id)).join("")}</select></label>${translationFields}${review ? `${depthPicker()}<label class="form-field">审稿模板<select id="job-template" name="template">${options(templateNames, "journal")}</select></label>${formRow("审稿意见语言", "review_language", "English", 'required maxlength="40"', !translate)}<div class="settings-stack wide" id="workflow-materials" hidden></div>` : ""}${pdfOptions}<label class="check wide"><input type="checkbox" name="allow_ai" required>我已确认期刊允许对该稿件使用所选 AI 服务。</label>${config.is_remote ? '<label class="check wide"><input type="checkbox" name="allow_remote" required><span id="workflow-remote-consent"></span></label>' : ""}</div>${submitRow(`开始${name}`)}</form>`);
   const form = dialog.querySelector("form");
   const choice = form.elements.file_id;
   const materials = form.querySelector("#workflow-materials");
@@ -2456,17 +2622,23 @@ async function workflowModal(mode, translationScope = "front_matter") {
     const previous = form.elements.compare_previous?.checked ? eligibleById.get(String(primary.previous_file_id)) : null;
     const support = [...form.querySelectorAll('[name="context_file_id"]:checked')].map(control => eligibleById.get(control.value));
     const names = [primary, previous, ...support].filter(Boolean).map(file => file.name).join("、");
-    remoteConsent.textContent = `我同意将 ${names} 的本次处理所需文本和信息发送到已配置的远程端点。`;
+    const extra = form.elements.page_vision?.checked ? "，并将最多 12 张主稿整页图发送至官方 DeepSeek" : "";
+    const scope = form.elements.local_ocr?.checked ? "和本地 OCR 转写" : "";
+    remoteConsent.textContent = `我同意将 ${names} 的本次处理所需文本${scope}发送到已配置的远程端点${extra}。`;
     input.checked = false;
   }
 
   function updateReviewMaterials() {
+    const pdf = eligibleById.get(choice.value)?.kind === "pdf";
+    form.querySelector("#workflow-pdf-options").hidden = !pdf;
+    if (form.elements.page_vision) form.elements.page_vision.checked = false;
+    form.elements.local_ocr.checked = Boolean(pdf && !form.elements.local_ocr.disabled);
     if (materials) {
       const primary = eligibleById.get(choice.value);
       const previous = eligibleById.get(String(primary.previous_file_id));
       const comparable = previous && previous.id !== primary.id;
       const context = eligible.filter(file => file.id !== primary.id && file.id !== previous?.id && file.role !== "main");
-      const compare = comparable ? `<div class="notice"><label class="check"><input type="checkbox" name="compare_previous" checked><span>同时与前一版比较<br><small>${html(fileLabel(previous))}</small></span></label></div>` : "";
+      const compare = comparable ? `<div class="notice"><label class="check"><input type="checkbox" name="compare_previous" checked><span>同时与前一版比较<br><small>${html(fileLabel(previous))} · 仅对比稿件正文，不读取历史定稿意见</small></span></label></div>` : "";
       const supporting = context.length ? `<details class="small"><summary>选择审稿辅助材料（可选）</summary><div class="settings-stack spaced"><p class="hint">最多选 8 份，例如回复信或补充材料。</p>${context.map(file => `<label class="check"><input type="checkbox" name="context_file_id" value="${html(file.id)}">${html(fileLabel(file))}</label>`).join("")}</div></details>` : "";
       materials.innerHTML = compare + supporting;
       materials.hidden = !compare && !supporting;
@@ -2474,9 +2646,17 @@ async function workflowModal(mode, translationScope = "front_matter") {
     updateConsent();
   }
 
+  for (const input of form.querySelectorAll('[name="review_depth"]')) {
+    input.addEventListener("change", () => {
+      form.querySelector("#depth-hint").textContent = ({quick:"快速模式通常需要 2–3 次请求，复核并入汇总。", standard:"标准模式通常需要 4–6 次请求，先核查候选意见再推荐。", deep:"深度模式通常需要 7–12 次请求，分别核查研究设计、数学和结果。"}[input.value]) + "长稿、补充材料、翻译及重试会增加用量。";
+      updateConsent();
+    });
+  }
   choice.addEventListener("change", updateReviewMaterials);
   materials?.addEventListener("change", updateConsent);
+  form.querySelector("#workflow-pdf-options").addEventListener("change", updateConsent);
   updateReviewMaterials();
+  refreshOCR();
   form.querySelector("#job-template")?.addEventListener("change", event => {
     form.elements.review_language.value = event.target.value === "zh" ? "简体中文" : "English";
   });
@@ -2486,7 +2666,8 @@ async function workflowModal(mode, translationScope = "front_matter") {
     if (context.length > 8) throw new Error("最多选择 8 份审稿辅助材料。");
     selected.delete("context_file_id");
     const fields = Object.fromEntries(selected);
-    const body = {...fields, mode, allow_ai: Boolean(fields.allow_ai), allow_remote: Boolean(fields.allow_remote)};
+    const body = {...fields, mode, allow_ai: Boolean(fields.allow_ai), allow_remote: Boolean(fields.allow_remote),
+      local_ocr: Boolean(fields.local_ocr), page_vision: Boolean(fields.page_vision)};
     if (review) {
       body.compare_previous = Boolean(fields.compare_previous);
       body.context_file_ids = context;
@@ -2618,8 +2799,11 @@ async function testProvider() {
   const run = async allow => {
     const result = await api("/api/settings/test", {method: "POST", body: {allow_remote: allow}});
     const notice = document.querySelector("#settings-result");
-    if (notice) { notice.hidden = false; notice.textContent = `连接成功，模型 ${result.model || config.model} 已响应。`; }
-    toastMessage("模型连接测试成功。");
+    if (notice) {
+      notice.textContent = `连接成功，模型 ${result.model || config.model} 已响应短测试。自动审稿会分段处理稿件，耗时可能更长。`;
+      notice.hidden = false;
+    }
+    toastMessage("模型短请求测试通过。");
   };
   if (!config.is_remote) return run(false);
   modal("测试远程模型连接", `<form id="test-provider-form"><p class="hint">将发送一条测试提示词和服务认证信息。</p><label class="check spaced"><input type="checkbox" required>我同意向已配置的端点发出测试请求。</label>${submitRow("运行连接测试")}</form>`);
@@ -2629,6 +2813,10 @@ async function testProvider() {
 const actionHandlers = {
   import: () => importModal(),
   "jump-settings": control => focusSettingsSection(control.dataset.section),
+  "ocr-refresh": () => refreshOCR(),
+  "ocr-install": () => refreshOCR("install"),
+  "ocr-check": () => refreshOCR("check"),
+  "ocr-cancel": () => refreshOCR("cancel"),
   "workspace-refresh": () => refreshWorkspace(),
   "updates-check": () => runUpdateAction("check"),
   "updates-refresh": () => refreshUpdateStatus(),
@@ -2651,7 +2839,7 @@ const actionHandlers = {
   "edit-metadata": () => metadataModal(),
   "extract-metadata": () => metadataModal(true),
   "add-files": () => importModal(true),
-  "open-pdf": control => { state.fileId = control.dataset.id; state.pdfExplicit = true; state.page = 1; state.annotationId = ""; location.hash = manuscriptURL(state.manuscript.id); },
+  "open-pdf": control => { state.fileId = control.dataset.id; state.pdfExplicit = true; state.page = Number(control.dataset.page) || 1; state.annotationId = ""; location.hash = manuscriptURL(state.manuscript.id); },
   "open-text": control => textModal(files().find(file => String(file.id) === control.dataset.id), Number(control.dataset.page) || 1),
   "page-prev": () => setPage(state.page - 1),
   "page-next": () => setPage(state.page + 1),

@@ -15,7 +15,7 @@ from uuid import uuid4
 
 import pymupdf as fitz
 
-from . import revisions
+from . import pdf_reading, revisions
 from .mail_source import extract_review_links, validate_review_link
 from .storage_imports import PASTED_NOTIFICATION_NAME, collect_uploads, pdf_front_matter
 
@@ -262,6 +262,43 @@ def _rectangles(values):
 
 def _quote_text(value):
     return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+
+def _locate_words(words, phrase):
+    """Only use a fallback when all plausible word orders point to the same boxes."""
+    pattern = re.compile(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)")
+    variants = [(words, False), (words, True)]
+    logical = sorted(words, key=lambda pair: pair[0][5:8])
+    if logical != words:
+        variants.extend(((logical, False), (logical, True)))
+    found = {}
+    for order, (sequence, join) in enumerate(variants):
+        parts, spans = [], []
+        cursor = 0
+        for word, value in sequence:
+            if parts:
+                previous = spans[-1][0]
+                if (join and len(parts[-1]) > 1 and parts[-1][-1] == "-" and parts[-1][-2].isalpha()
+                        and value[0].isalpha() and word[5:7] != previous[5:7] and word[0] < previous[0]):
+                    parts[-1] = parts[-1][:-1]
+                    cursor -= 1
+                    spans[-1] = (previous, spans[-1][1], cursor)
+                else:
+                    parts.append(" ")
+                    cursor += 1
+            parts.append(value)
+            spans.append((word, cursor, cursor + len(value)))
+            cursor += len(value)
+        matches = list(pattern.finditer("".join(parts)))
+        if len(matches) > 1:
+            return []
+        if matches:
+            start, end = matches[0].span()
+            boxes = [word for word, left, right in spans if right > start and left < end]
+            if order == 0:
+                return boxes
+            found[frozenset(tuple(word[:4]) for word in boxes)] = boxes
+    return next(iter(found.values())) if len(found) == 1 else []
 
 
 def _normalize_box(page, rectangle):
@@ -992,24 +1029,13 @@ class Storage:
             return []
         with self._pdf(file_id) as document:
             selected = self._pdf_page(document, page)
-            words = [(word, _quote_text(word[4])) for word in selected.get_text("words", sort=True)]
+            words = [(word, _quote_text(word[4])) for word in pdf_reading.reading_words(selected)]
             words = [(word, text) for word, text in words if text]
-            text = " ".join(value for _, value in words)
-            matches = list(re.finditer(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", text))
-            if len(matches) != 1:
-                return []
-            start, end = matches[0].span()
             line_boxes = {}
-            cursor = 0
-            for word, content in words:
-                next_cursor = cursor + len(content)
-                if cursor >= end:
-                    break
-                if next_cursor > start:
-                    key = (word[5], word[6])
-                    box = fitz.Rect(word[:4])
-                    line_boxes[key] = (line_boxes[key] | box) if key in line_boxes else box
-                cursor = next_cursor + 1
+            for word in _locate_words(words, phrase):
+                key = (word[5], word[6])
+                box = fitz.Rect(word[:4])
+                line_boxes[key] = (line_boxes[key] | box) if key in line_boxes else box
             rectangles = [_normalize_box(selected, box) for box in line_boxes.values()]
             return [box for box in rectangles[:60] if box[0] < box[2] and box[1] < box[3]]
 

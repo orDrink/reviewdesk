@@ -1,10 +1,12 @@
 """Verify the reported coverage and retain consistent local results on failure."""
 
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from fastapi.testclient import TestClient
 import pymupdf
@@ -54,6 +56,40 @@ class JobPersistenceTest(unittest.TestCase):
             self.assertEqual(artifact["data"]["coverage"], {
                 "reviewed_pages": 1, "total_pages": 2, "unindexed_pages": 1, "pdf_located_issues": 0,
             })
+
+    def test_deepseek_env_key_can_pass_connection_test_and_recover_from_review_522(self):
+        with TemporaryDirectory() as directory, TestClient(create_app(directory, start_mail=False),
+                                                           base_url="http://127.0.0.1") as client:
+            path, file_id = self.prepare(client)
+            env_name = "REVIEWDESK_TEST_DEEPSEEK_KEY"
+            replies = {"test": {"ok": True}, "review_block": {"synopsis": "Synthetic evidence.", "issues": []},
+                       "synthesize_review": {"summary_zh": "合成摘要。", "summary_en": "Synthetic summary.",
+                                             "recommendation": "minor_revision", "recommended_indices": []}}
+            calls = []
+
+            def transport(model_client, request, **_kwargs):
+                self.assertEqual(model_client.headers["Authorization"], "Bearer fixture-token")
+                task = json.loads(request["messages"][1]["content"])["task"]
+                calls.append(task)
+                if task == "synthesize_review" and calls.count(task) == 1:
+                    raise HTTPError(model_client.url, 522, "Synthetic upstream timeout", {}, None)
+                return json.dumps({"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(replies[task])}}]}).encode()
+
+            with (patch.dict("os.environ", {env_name: "fixture-token"}),
+                  patch("reviewdesk.workflow.ChatClient._post", autospec=True, side_effect=transport),
+                  patch("reviewdesk.workflow.ChatClient._wait_before_retry")):
+                saved = client.put("/api/settings", json={"provider": "deepseek", "base_url": "https://api.deepseek.com",
+                                                           "model": "deepseek-flash", "api_key_env": env_name})
+                self.assertTrue(saved.is_success, saved.text)
+                self.assertTrue(client.post("/api/settings/test", json={"allow_remote": True}).json()["ok"])
+                created = client.post(path + "/jobs", json={"file_id": file_id, "mode": "review",
+                                                             "allow_ai": True, "allow_remote": True})
+                self.assertEqual(created.status_code, 202, created.text)
+                job = wait_for_job(client, created.json()["id"])
+            self.assertEqual(job["state"], "completed", job)
+            self.assertEqual(calls, ["test", "review_block", "synthesize_review", "synthesize_review"])
+            artifacts = client.get(path).json()["artifacts"]
+            self.assertEqual(len(artifacts), 1)
 
     def test_review_reextracts_the_original_when_legacy_index_is_partial(self):
         with TemporaryDirectory() as directory, TestClient(create_app(Path(directory)), base_url="http://127.0.0.1") as client:

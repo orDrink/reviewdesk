@@ -5,6 +5,9 @@ import logging
 import os
 import re
 import sqlite3
+from collections import OrderedDict
+from copy import deepcopy
+from time import monotonic
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime
@@ -22,11 +25,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 from starlette.background import BackgroundTask
 
-from . import __version__, exports, pdf_reading, reports, revision_review, translation, workflow
+from . import __version__, exports, local_ocr, pdf_reading, reports, revision_review, translation, workflow
 from .backup import BackupError
 from .inbox import InboxChanged, PdfInbox
 from .mail_source import extract_review_links
 from .mail_subscription import MailSubscription
+from .ocr_install import OCRManager
 from .state import WorkflowState
 from .storage import MAX_PDF_RENDER_WIDTH, FinalReviewChanged, Storage
 from .revisions import ROLES
@@ -51,9 +55,12 @@ class JobRequest(BaseModel):
     mode: Literal["review", "translate", "full"]
     language: str = Field(default="简体中文", pattern=LANGUAGES.pattern, max_length=40)
     review_language: str | None = Field(default=None, pattern=LANGUAGES.pattern, max_length=40)
+    review_depth: Literal["quick", "standard", "deep"] = "quick"
     translation_scope: Literal["front_matter", "full"] = "front_matter"
     template: Literal["journal", "short", "zh"] = "journal"
     compare_previous: StrictBool = False
+    local_ocr: StrictBool = False
+    page_vision: StrictBool = False
     context_file_ids: list[str] = Field(default_factory=list, max_length=8)
     allow_ai: StrictBool = False
     allow_remote: StrictBool = False
@@ -136,7 +143,9 @@ def selection_target(settings: dict) -> str:
 
 
 class Desk:
-    def __init__(self, data_dir: Path, inbox_dir: Path | None = None):
+    def __init__(self, data_dir: Path, inbox_dir: Path | None = None, *, profile=None):
+        self.ocr = OCRManager(profile)
+        self.read_cache = OrderedDict()
         self.library = Storage(data_dir)
         self.state = WorkflowState(data_dir)
         self.mail = MailSubscription(self.state, self.library, self.pdf_call)
@@ -230,6 +239,9 @@ class Desk:
             if form.compare_previous or form.context_file_ids:
                 self.review_materials(record, form)
             settings = workflow.validate_settings(self.settings())
+            if form.page_vision and (record["kind"] != "pdf" or form.mode == "translate" or not form.allow_remote
+                                     or not workflow.supports_page_vision(settings)):
+                raise ValueError("原页复核仅用于已授权的官方 deepseek-flash 主稿 PDF 审稿。")
             if not settings.get("model"):
                 raise ValueError("请先在模型设置中填写模型名称。")
             if workflow.public_settings(settings).get("is_remote") and not form.allow_remote:
@@ -281,38 +293,62 @@ class Desk:
             supporting.append(item)
         return previous, supporting
 
-    def review_source(self, file, check_cancelled):
+    def review_source(self, file, check_cancelled, use_ocr=False, progress=None):
         if file["kind"] == "pdf":
-            return self.pdf_call(pdf_reading.read_pdf, self.library.file_path(file), check_cancelled)
+            check_cancelled()
+            path = self.library.file_path(file)
+            stat = path.stat()
+            interpreter = local_ocr.interpreter(self.ocr.profile) if use_ocr and self.ocr.status()["available"] else None
+            key = (file["id"], file.get("sha256"), stat.st_size, stat.st_mtime_ns, use_ocr, interpreter)
+            with self.lock:
+                if key in self.read_cache:
+                    self.read_cache.move_to_end(key)
+                    pages, coverage = deepcopy(self.read_cache[key])
+                    coverage["read_cache_hit"] = True
+                    return pages, coverage
+            regions = {} if use_ocr else None
+            pages, coverage = self.pdf_call(pdf_reading.read_pdf, path, check_cancelled, regions=regions)
+            if regions and interpreter:
+                local_ocr.enhance(pages, coverage, regions,
+                                  lambda n, rect: self.pdf_call(pdf_reading.render_region, path, n, rect),
+                                  check_cancelled, progress, profile=self.ocr.profile)
+            elif regions:
+                coverage["ocr_unavailable"] = True
+            check_cancelled()
+            if not coverage.get("ocr_failed_pages") and not coverage.get("ocr_unavailable"):
+                # A bounded, process-only cache of parsed text. Reviews and credentials never enter it.
+                with self.lock:
+                    self.read_cache[key] = deepcopy((pages, coverage))
+                    while len(self.read_cache) > 5 or sum(
+                            data[1].get("extracted_chars", 0) for data in self.read_cache.values()) > 3_000_000:
+                        self.read_cache.popitem(last=False)
+            return pages, coverage
         return self.library.get_pages(file["id"]), {}
 
     def revision_material_context(self, file, pages, extraction, manuscript, form, check_cancelled):
         previous, supporting = self.review_materials(file, form)
         comparison = None
         if previous:
-            prior_pages, prior_coverage = self.review_source(previous, check_cancelled)
+            prior_pages, prior_coverage = self.review_source(previous, check_cancelled, form.local_ocr)
             comparison = revision_review.compare_versions(prior_pages, pages)
             comparison.update(previous_file=previous["name"], current_file=file["name"],
                               previous_text_pages=sum(bool(page["text"]) for page in prior_pages),
-                              previous_total_pages=prior_coverage["total_pages"],
-                              prior_review="")
+                              previous_total_pages=prior_coverage["total_pages"])
             comparison["limited"] |= (
                 comparison["previous_text_pages"] < comparison["previous_total_pages"]
                 or any(not page["text"] for page in pages)
                 or bool(extraction.get("truncated_pages") or extraction.get("unindexed_pages")
-                        or prior_coverage["truncated_pages"])
+                        or prior_coverage["truncated_pages"] or prior_coverage.get("ocr_failed_pages")
+                        or extraction.get("ocr_failed_pages") or prior_coverage.get("ocr_pages")
+                        or extraction.get("ocr_pages"))
             )
-            for completed in manuscript["final_review_history"]:
-                artifact = self.library.final_review_artifact(completed["artifact_id"])
-                if artifact["file_id"] == previous["id"]:
-                    comparison["prior_review"] = exports.author_markdown(artifact["data"]["markdown"])[:2500]
-                    break
         extras = []
         for item in supporting:
-            extra_pages, extra_coverage = self.review_source(item, check_cancelled)
+            extra_pages, extra_coverage = self.review_source(item, check_cancelled, form.local_ocr)
             extras.append({"name": item["name"], "pages": extra_pages,
                            "total_pages": extra_coverage.get("total_pages", item["page_count"]),
-                           "truncated": bool(extra_coverage.get("truncated_pages"))})
+                           "truncated": bool(extra_coverage.get("truncated_pages") or extra_coverage.get("ocr_failed_pages")
+                                             or extra_coverage.get("ocr_pages"))})
         return comparison, extras
 
     def run_job(self, job: dict, form: JobRequest, settings: dict, event: Event):
@@ -330,40 +366,52 @@ class Desk:
             self.state.update_job(job_id, "running", fraction, message)
 
         try:
+            read_start = monotonic()
             progress(0.01, "正在读取稿件正文")
             file = self.library.get_file(file_id)
             manuscript = self.library.get_manuscript(manuscript_id)
-            pages, extraction = self.review_source(file, check_cancelled)
+            pages, extraction = self.review_source(file, check_cancelled, form.local_ocr,
+                                                 lambda message: progress(.02, message))
+            extraction["read_seconds"] = round(monotonic() - read_start, 3)
             metadata = {key: manuscript.get(key, "") for key in ("title", "journal", "manuscript_number")}
             translating = form.mode in {"translate", "full"}
             translated_front = None
+            model_start = monotonic()
+            usage = workflow.review_stages.Usage() if translating else None
             if translating:
                 progress(0.03, "正在提取并翻译题目、关键词和摘要")
                 hints = {**metadata, "abstract": manuscript.get("abstract", ""), "keywords": manuscript.get("keywords", "")}
                 if manuscript.get("metadata_sources", {}).get("title", "").startswith("文件名"):
                     hints["title"] = ""
                 translated_front = translation.front_matter(
-                    pages, hints, form.language, settings, form.allow_remote, check_cancelled=check_cancelled
+                    pages, hints, form.language, settings, form.allow_remote, check_cancelled=check_cancelled, usage=usage
                 )
             run_main = form.mode in {"review", "full"} or form.translation_scope == "full"
             if run_main:
                 mode = "review" if form.mode == "full" and form.translation_scope == "front_matter" else form.mode
-                context = {}
+                context = {"usage": usage} if translating else {}
+                if form.page_vision:
+                    progress(.14, "准备本次授权的主稿页图")
+                    path = self.library.file_path(file)
+                    context["image_renderer"] = lambda n: self.pdf_call(pdf_reading.render_region, path, n, ())
                 if form.compare_previous or form.context_file_ids:
                     progress(0.14, "正在对照上一版或读取补充材料")
                     comparison, supporting = self.revision_material_context(file, pages, extraction, manuscript, form, check_cancelled)
-                    context = {"comparison": comparison, "supporting": supporting}
+                    context.update(comparison=comparison, supporting=supporting)
                 output = workflow.run_workflow(mode=mode, pages=pages, settings=settings, metadata=metadata,
                                                language=form.language, review_language=form.review_language,
+                                               review_depth=form.review_depth,
                                                template=form.template, allow_remote=form.allow_remote,
                                                progress=(lambda value, message: progress(0.15 + 0.8 * value, message)) if translating else progress,
                                                check_cancelled=check_cancelled, extraction=extraction, **context)
             else:
-                output = {"coverage": {"total_pages": len(pages), "text_pages": sum(bool(page["text"]) for page in pages),
+                output = {"coverage": {**extraction, "total_pages": len(pages), "text_pages": sum(bool(page["text"]) for page in pages),
                                        "translated_pages": 0, "missing_pages": []}}
             progress(0.97, "正在核对原文位置并保存成果")
             marks = []
             coverage = output.setdefault("coverage", {})
+            if usage is not None:
+                coverage.update(api_usage=usage.summary(), workflow_seconds=round(monotonic() - model_start, 2))
             physical_pages = extraction.get("total_pages", max(file["page_count"], len(pages)))
             coverage["total_pages"] = physical_pages
             if physical_pages > len(pages):
@@ -374,7 +422,8 @@ class Desk:
                     continue
                 if issue.get("recommended") is False:
                     continue
-                rects = self.pdf_call(self.library.locate_quote, file_id, issue["page"], issue["quote"]) if file["kind"] == "pdf" else []
+                rects = self.pdf_call(self.library.locate_quote, file_id, issue["page"], issue["quote"]) \
+                    if file["kind"] == "pdf" and not issue.get("ocr_quote") else []
                 issue["pdf_located"] = bool(rects)
                 if file["kind"] == "pdf":
                     marks.append({**issue, "file_id": file_id, "rects": rects, "source": "ai"})
@@ -397,6 +446,9 @@ class Desk:
                                             and not translated_front.get("abstract", {}).get("translation"))
                     incomplete = missing_abstract or (run_main and bool(
                         coverage.get("missing_pages") or coverage.get("unindexed_pages") or coverage.get("truncated_pages")
+                        or coverage.get("ocr_failed_pages") or coverage.get("formula_image_pages") or coverage.get("ocr_pages")
+                        or coverage.get("low_text_pages") or coverage.get("unseen_figure_pages")
+                        or coverage.get("attachment_link_pages") or coverage.get("legacy_math_pages")
                     ))
                     finished = self.state.finish_job(job, outputs, "已完成，部分内容需人工核读" if incomplete else "已完成")
                 finally:
@@ -474,7 +526,7 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
                start_mail: bool = True, workspace_profile: Path | None = None,
                workspace_can_switch: bool = True, updater: UpdateManager | None = None) -> FastAPI:
     directory = Path(data_dir or os.environ.get("REVIEWDESK_DATA_DIR") or DEFAULT_DATA_DIR).resolve()
-    desk = Desk(directory, inbox_dir)
+    desk = Desk(directory, inbox_dir, profile=workspace_profile)
     workspace = Workspace(desk, directory, workspace_profile, workspace_can_switch)
     desk.workspace = workspace
 
@@ -495,6 +547,7 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
                     LOG.warning("Could not start the application update check.")
             yield
         finally:
+            desk.ocr.close()
             if updater is not None:
                 updater.close()
             if start_mail:
@@ -613,6 +666,22 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
     @app.put("/api/preferences")
     def save_preferences(form: Preferences):
         return workspace_operation(workspace.save_preferences, form.model_dump(exclude_none=True))
+
+    @app.get("/api/ocr")
+    def ocr_status():
+        return desk.ocr.status()
+
+    @app.post("/api/ocr/install", status_code=202)
+    def install_ocr():
+        return desk.ocr.start()
+
+    @app.post("/api/ocr/check", status_code=202)
+    def check_ocr():
+        return desk.ocr.start(verify=True)
+
+    @app.post("/api/ocr/cancel", status_code=202)
+    def cancel_ocr():
+        return desk.ocr.cancel()
 
     @app.get("/api/updates")
     def update_status():
@@ -909,7 +978,8 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
     @app.get("/api/settings")
     def get_settings():
         settings = workflow.public_settings(desk.settings())
-        return {**settings, "selection_target": selection_target(settings), "supports_notification_analysis": True}
+        return {**settings, "selection_target": selection_target(settings), "supports_notification_analysis": True,
+                "local_ocr_available": desk.ocr.status()["available"]}
 
     @app.put("/api/settings")
     def update_settings(fields: dict):

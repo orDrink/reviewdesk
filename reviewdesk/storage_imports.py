@@ -451,7 +451,7 @@ def _pdf_content(item, *, preview=False):
         if item.page_count > MAX_PDF_PAGES:
             item.warnings.append(f"仅提取前 {MAX_PDF_PAGES} 页的文本，原 PDF 保留完整。")
         if scanned and not preview:
-            item.warnings.append(f"提取范围内有 {scanned} 页无可选文字。扫描页需要先进行 OCR 才能参加全文翻译和审稿。")
+            item.warnings.append(f"提取范围内有 {scanned} 页无可选文字。翻译或审稿时可启用本地 OCR。")
         if preview and item.pages and scanned == len(item.pages):
             item.warnings.append("PDF 前置页没有可选文字，扫描稿可先进行 OCR。")
         item.metadata = pdf_front_matter(document, leading_pages=[text for _, text in item.pages[:5]])

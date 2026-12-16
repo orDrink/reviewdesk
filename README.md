@@ -4,16 +4,24 @@
 
 **ReviewDesk 是一个本地运行的个人论文审稿工作区。** 适合需要同时跟进多份期刊邀请、频繁核对 PDF 原文、并整理可提交意见的审稿人。它把通知、原稿、截止日期、译文、批注和审稿意见放在同一条稿件记录里。
 
-[下载 Windows x64 桌面版 v0.1.3](https://github.com/orDrink/reviewdesk/releases/download/v0.1.3/ReviewDesk-Setup.exe) · [对应源码](https://github.com/orDrink/reviewdesk/releases/download/v0.1.3/ReviewDesk-v0.1.3-source.zip) · [发行说明](https://github.com/orDrink/reviewdesk/releases/tag/v0.1.3) · [图文使用教程](docs/USER-GUIDE.md) · [AGPLv3 许可证](LICENSE)
+[下载 Windows x64 桌面版 v0.2.0](https://github.com/orDrink/reviewdesk/releases/download/v0.2.0/ReviewDesk-Setup.exe) · [对应源码](https://github.com/orDrink/reviewdesk/releases/download/v0.2.0/ReviewDesk-v0.2.0-source.zip) · [发行说明](https://github.com/orDrink/reviewdesk/releases/tag/v0.2.0) · [图文使用教程](docs/USER-GUIDE.md) · [AGPLv3 许可证](LICENSE)
 
 ![ReviewDesk 工作台。左侧为稿件统计和待审列表，右侧为蓝晒插图及截止日历，画面使用合成示例](docs/images/01-overview.webp)
 
 ## 能做什么
 
+**v0.2.0 新增结构化审稿、按阶段统计用量和本地 OCR 安装入口。** 日常审稿可直接选「标准」。先展开研究问题、假设与核心结论，核对模型是否读懂论文，再查看候选意见的依据和对应原页。公式密集的论文可选「深度」，由独立的模型请求复核双语表述与推荐决策。
+
+[三档模式与证据核查](docs/USER-GUIDE.md#结构化审稿) · [识别扫描页与公式](docs/USER-GUIDE.md#公式扫描件和原页复核) · [从旧版升级](docs/USER-GUIDE.md#7-备份迁移和升级)
+
+![结构化审稿示例，展开研究问题、方法、结论、假设以及各阶段的请求和用量](docs/images/08-review-evidence.webp)
+
+*界面使用虚构稿件和示例用量。每篇论文的处理时间和费用取决于页数、附件、模型与审稿深度。*
+
 | 环节 | 功能 |
 | --- | --- |
 | 收件与进度 | 从自选文件夹取 PDF 或多选文件，勾选要导入的主稿、补充材料和普通附件。也可粘贴通知或订阅 IMAP 审稿邮件，管理邀请回复期限和审稿截止，导出 ICS 日历。 |
-| 读稿与证据 | 连续上下滚动阅读高清 PDF，支持扩展阅读、划词翻译、框选批注和等级筛选。审稿时从原始 PDF 重新取文，对能识别的双栏正文按栏排序，并提示缺少文字层或提取不全的页面。 |
+| 读稿与证据 | 连续上下滚动阅读高清 PDF，支持扩展阅读、划词翻译、框选批注和等级筛选。审稿时从原始 PDF 取文，在本机复用近期解析结果，对能识别的双栏正文按栏排序，并提示缺少文字层或提取不全的页面。 |
 | 翻译 | 生成题目、关键词和摘要的对照译文，也可运行逐页全文翻译。 |
 | 审稿 | 从 AI 候选和手工批注中勾选核心意见，生成中英双语草稿。可用专注编辑、拖动调整编辑区高度或按 `Ctrl+S` 保存。完成后留存采用版本，并分别导出作者版与编辑版。 |
 | 返修评估 | 识别 `R1`、`R2` 等文件名后缀，按稿号或基础文件名查找旧稿，由审稿人确认关联。审稿时可对照前一版，按需选用回复信或补充材料。 |
@@ -23,7 +31,7 @@
 
 ## 安装 Windows 桌面版
 
-1. 在 Windows 10 或 11 的 x64 系统上下载并运行安装程序。安装范围为当前 Windows 帐户。从 v0.1.2 升级时，请先关闭 ReviewDesk，再手动运行 v0.1.3 安装程序。 [ReviewDesk-Setup.exe](https://github.com/orDrink/reviewdesk/releases/download/v0.1.3/ReviewDesk-Setup.exe) · [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.1.3/ReviewDesk-Setup.sha256)
+1. 在 Windows 10 或 11 的 x64 系统上下载并运行安装程序。安装范围为当前 Windows 帐户。从 v0.1.2 或更早版本升级时，请先关闭 ReviewDesk，再手动运行 v0.2.0 安装程序。 [ReviewDesk-Setup.exe](https://github.com/orDrink/reviewdesk/releases/download/v0.2.0/ReviewDesk-Setup.exe) · [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.2.0/ReviewDesk-Setup.sha256)
 2. 从开始菜单打开 **ReviewDesk**。首次启动可选择已有稿件库的 `data` 文件夹，或使用桌面版的默认稿件库。
 3. Windows 安装版 v0.1.3 起，默认在启动时从 GitHub 检查新版本并自动下载更新包。可在「模型与设置 → 软件更新」调整这两项设置。下载完成后点「退出并安装」并确认，再按 Windows 安装向导操作。升级后可继续使用原有稿件库。 [最新发布](https://github.com/orDrink/reviewdesk/releases/latest) · [安装、校验与备份说明](docs/WINDOWS-DESKTOP.md)
 
@@ -32,7 +40,7 @@
 <details>
 <summary>从源码启动浏览器版</summary>
 
-在 Windows 安装 Python 3.11，解压源码 ZIP 后双击 `start.cmd`。首次启动会安装依赖，完成后浏览器打开 `http://127.0.0.1:8765/`。保持启动窗口打开，关闭时可按 `Ctrl+C`。 [v0.1.3 源码 ZIP](https://github.com/orDrink/reviewdesk/releases/download/v0.1.3/ReviewDesk-v0.1.3-source.zip)
+在 Windows 安装 Python 3.11，解压源码 ZIP 后双击 `start.cmd`。首次启动会安装依赖，完成后浏览器打开 `http://127.0.0.1:8765/`。保持启动窗口打开，关闭时可按 `Ctrl+C`。 [v0.2.0 源码 ZIP](https://github.com/orDrink/reviewdesk/releases/download/v0.2.0/ReviewDesk-v0.2.0-source.zip)
 
 如需更换端口或存放位置，可以在 PowerShell 中执行以下命令。
 
@@ -48,9 +56,9 @@
 
 ReviewDesk 软件以 GNU Affero 通用公共许可证第 3 版发布。稿件、审稿记录和凭据由使用者在本机管理。 [许可证全文](LICENSE)
 
-v0.1.3 Windows 安装包使用 PyMuPDF 1.28.2 和 MuPDF 1.28.2。项目源码及构建脚本见本版源码包，两项 PDF 组件使用原先发布的同版本源码归档。
+v0.2.0 Windows 安装包使用 PyMuPDF 1.28.2 和 MuPDF 1.28.2。项目源码及构建脚本见本版源码包，两项 PDF 组件使用原先发布的同版本源码归档。
 
-- [ReviewDesk v0.1.3 源码及构建脚本](https://github.com/orDrink/reviewdesk/releases/download/v0.1.3/ReviewDesk-v0.1.3-source.zip)
+- [ReviewDesk v0.2.0 源码及构建脚本](https://github.com/orDrink/reviewdesk/releases/download/v0.2.0/ReviewDesk-v0.2.0-source.zip)
 - [PyMuPDF 1.28.2 源码](https://github.com/orDrink/reviewdesk/releases/download/v0.1.0/pymupdf-1.28.2.tar.gz)
 - [MuPDF 1.28.2 源码](https://github.com/orDrink/reviewdesk/releases/download/v0.1.0/mupdf-1.28.2-source.tar.gz)
 
@@ -65,7 +73,13 @@ v0.1.3 Windows 安装包使用 PyMuPDF 1.28.2 和 MuPDF 1.28.2。项目源码及
 5. **勾选和核读。** 模型会推荐最多 7 条核心意见，语言和格式问题单列。其余已核对原文的意见与手工批注可在候选列表里选择。审稿工作区可查看中英对照，也可切换单语。历史版本可对选中意见和摘要使用「精简并生成双语」。审稿结论和短摘要可以修改，逐条修改建议默认关闭。
 6. **编辑、导出和留档。** 生成选中意见草稿时会保存为独立版本。点「编辑当前意见」进入编辑区，按 `Ctrl+S` 保存。审稿意见和译文可导出 Markdown、Word 或 PDF，给编辑的保密内容和推荐决策在内部版中提供。审稿人在期刊系统提交后，回到稿件点 **完成审稿**，选择或粘贴实际采用的正文，记录完成时间和最终版本。
 
-导入会保留附件原件。PDF 支持预览和批注，DOCX、TXT 和正文型 HTML 用于文本审读，其他附件可下载。扫描页可先用期刊允许的本地 OCR 生成可搜索副本再导入。模型读取提取后的文本，图像、显微照片、复杂公式和表格版面需要对照原稿检查。需要登录期刊平台时，可打开取稿入口下载后再导入。
+导入会保留附件原件。PDF 支持预览和批注，DOCX、TXT 和正文型 HTML 用于文本审读，其他附件可下载。需要登录期刊平台时，可打开取稿入口下载后再导入。
+
+**本地 OCR（v0.1.6 起）**　在 Windows x64 桌面版打开 **模型与设置 → 本地 OCR → 一键安装 OCR**，或在翻译、审稿窗口直接安装。首次下载约 286 MB，无需预装 Python。安装完成后，RapidOCR 与 RapidLaTeXOCR 会按需补读扫描页和独立图片公式，支持离线识别。授权远程任务后，所需转写文本会随正文发送。官方 `deepseek-flash` 可在每次单独授权后附主稿页图复核。请对照原稿核查关键公式、图表与数据。 [安装 OCR 和复核原页](docs/USER-GUIDE.md#公式扫描件和原页复核)
+
+**审稿复核（v0.1.7 起）**　针对期刊合并 PDF，识别重复标记稿、清稿、内嵌补充材料及审稿回复，清理页边行号。官方 DeepSeek 可检索相关原文段落，复核“未报告”等判断。展开阅读详情可查看实际审读范围、跳过的附页和需人工复核的图表。
+
+**数据使用**　返修评估对照新旧稿文本，不会自动把你的历史定稿或手工批注作为模型输入。稿件文件和选中的回复信本身可能包含评审内容，授权远程处理前请确认发送范围。个人批注仍可手动选入草稿。
 
 ## 邮箱订阅
 

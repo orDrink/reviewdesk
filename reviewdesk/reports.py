@@ -55,7 +55,7 @@ def candidate_review(artifact: dict, manuscript: dict) -> dict:
         if key in keys:
             return
         entry = _candidate(key, item, source, language, overrides)
-        if entry["comment"] and entry["verified"]:
+        if entry["comment"] and entry["verified"] and not (source == "ai" and entry.get("contradicted")):
             keys.add(key)
             found.append(entry)
 
@@ -70,7 +70,8 @@ def candidate_review(artifact: dict, manuscript: dict) -> dict:
 
     recommended = [item["key"] for item in sorted(found, key=lambda item: item.get("recommendation_rank", float("inf")))
                    if item.get("recommended") is True]
-    if not recommended and not any("recommended" in item for item in found if item["source"] == "ai"):
+    if (not recommended and not (data.get("coverage") or {}).get("review_depth")
+            and not any("recommended" in item for item in found if item["source"] == "ai")):
         cores = [item["key"] for item in found if item["severity"] in MAJOR][:7]
         small = [item["key"] for item in found if item["severity"] not in MAJOR
                  and MINOR_FORMAT.search(str(item.get("category", "")))][:3]

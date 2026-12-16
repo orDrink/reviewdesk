@@ -36,7 +36,7 @@ def _opening_title(sources: list[str]) -> str:
 
 def front_matter(
     pages: list[dict], metadata: dict, language: str, settings: dict, allow_remote: bool,
-    *, check_cancelled: Callable[[], None] | None = None,
+    *, check_cancelled: Callable[[], None] | None = None, usage=None,
 ) -> dict:
     sources = [page["text"][:8300] for page in pages[:4] if page.get("text")]
     text = "\n\n".join(sources)[:16000]
@@ -50,6 +50,8 @@ def front_matter(
     if not text.strip() and not any(hints.values()):
         raise workflow.WorkflowError("没有可提取的题目或摘要。请使用带文字层的 PDF。")
     client = workflow.ChatClient(settings, allow_remote, check_cancelled=check_cancelled)
+    if usage is not None:
+        client.usage = usage
     example = {"title": {"source": "Exact title", "translation": "Translated title"},
                "keywords": {"source": ["Exact term"], "translation": ["Translated term"]},
                "abstract": {"source": "Exact abstract", "translation": "Translated abstract"}}

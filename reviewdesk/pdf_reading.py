@@ -302,6 +302,24 @@ def _image_regions(page, text):
     return regions
 
 
+def figure_tiles(path, number):
+    """Render the dominant embedded figure as overlapping tiles for small plot labels."""
+    with _open_pdf(path) as doc:
+        page = doc[number - 1]
+        boxes = [pymupdf.Rect(i["bbox"]) & page.rect for i in page.get_image_info()]
+        b = max(boxes, key=lambda r: r.get_area(), default=pymupdf.Rect())
+        if not .05 <= b.get_area() / max(1, page.rect.get_area()) <= .88:
+            return []
+        scale = min(3.9, 1950 / max(b.width, b.height))
+        out = []
+        for x in (0, .44):
+            for y in (0, .44):
+                rect = pymupdf.Rect(b.x0 + x*b.width, b.y0 + y*b.height,
+                                    b.x0 + (x+.56)*b.width, b.y0 + (y+.56)*b.height)
+                out.append(page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=rect, alpha=False).tobytes("png"))
+        return out
+
+
 def render_region(path, number, clip):
     with _open_pdf(path) as document:
         page = document[number - 1]

@@ -4,13 +4,23 @@
 
 **ReviewDesk 是一个本地运行的个人论文审稿工作区。** 适合需要同时跟进多份期刊邀请、频繁核对 PDF 原文、并整理可提交意见的审稿人。它把通知、原稿、截止日期、译文、批注和审稿意见放在同一条稿件记录里。
 
-[下载 Windows x64 桌面版 v0.2.0](https://github.com/orDrink/reviewdesk/releases/download/v0.2.0/ReviewDesk-Setup.exe) · [对应源码](https://github.com/orDrink/reviewdesk/releases/download/v0.2.0/ReviewDesk-v0.2.0-source.zip) · [发行说明](https://github.com/orDrink/reviewdesk/releases/tag/v0.2.0) · [图文使用教程](docs/USER-GUIDE.md) · [AGPLv3 许可证](LICENSE)
+[下载 Windows x64 桌面版 v0.3.0](https://github.com/orDrink/reviewdesk/releases/download/v0.3.0/ReviewDesk-Setup.exe) · [对应源码](https://github.com/orDrink/reviewdesk/releases/download/v0.3.0/ReviewDesk-v0.3.0-source.zip) · [发行说明](https://github.com/orDrink/reviewdesk/releases/tag/v0.3.0) · [图文使用教程](docs/USER-GUIDE.md) · [AGPLv3 许可证](LICENSE)
 
 ![ReviewDesk 工作台。左侧为稿件统计和待审列表，右侧为蓝晒插图及截止日历，画面使用合成示例](docs/images/01-overview.webp)
 
+## v0.3.0 新功能
+
+在 **审稿意见 → 运行 AI 审稿** 选择引擎。用 DeepSeek 或 Codex CLI 可以独立完成审稿。选择协同时，DeepSeek 规划并初审，Codex CLI 核查反证并定稿。使用 Codex 需另行安装并登录 CLI。协同模式会将所需文本发给两项服务，请事先确认使用权限。[配置与数据范围](docs/USER-GUIDE.md#6-配置模型与权限)
+
+- **先看整体，再核对细节。** 四栏中英文评审概括贡献、设计与证据、结论边界和修改优先级。可勾选写入新草稿。
+- **在原文旁筛选。** 从 PDF 侧栏切换到全部候选，按等级和采纳状态筛选。点定位时列表保持原位。采纳、否决或撤销会同步到该版本的起草选择，保留原草稿和定稿。
+- **核对数字与结论。** 结合表格复算、争议图表的本地 OCR 补读和决策冲突提示，回看证据页并自主决定是否采用。[审稿与导出](docs/USER-GUIDE.md#5-整理并导出审稿意见)
+
+![虚构传感器研究的四栏整体评审，含中英文建议和对应 PDF 页码](docs/images/11-review-overview.webp)
+
 ## 能做什么
 
-**v0.2.0 新增结构化审稿、按阶段统计用量和本地 OCR 安装入口。** 日常审稿可直接选「标准」。先展开研究问题、假设与核心结论，核对模型是否读懂论文，再查看候选意见的依据和对应原页。公式密集的论文可选「深度」，由独立的模型请求复核双语表述与推荐决策。
+日常审稿可直接选「标准」。先展开研究问题、假设与核心结论，核对模型是否读懂论文，再查看候选意见的依据和对应原页。公式密集的论文可选「深度」，由独立的模型请求复核双语表述与推荐决策。
 
 [三档模式与证据核查](docs/USER-GUIDE.md#结构化审稿) · [识别扫描页与公式](docs/USER-GUIDE.md#公式扫描件和原页复核) · [从旧版升级](docs/USER-GUIDE.md#7-备份迁移和升级)
 
@@ -31,16 +41,16 @@
 
 ## 安装 Windows 桌面版
 
-1. 在 Windows 10 或 11 的 x64 系统上下载并运行安装程序。安装范围为当前 Windows 帐户。从 v0.1.2 或更早版本升级时，请先关闭 ReviewDesk，再手动运行 v0.2.0 安装程序。 [ReviewDesk-Setup.exe](https://github.com/orDrink/reviewdesk/releases/download/v0.2.0/ReviewDesk-Setup.exe) · [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.2.0/ReviewDesk-Setup.sha256)
+1. 在 Windows 10 或 11 的 x64 系统上下载并运行安装程序。安装范围为当前 Windows 帐户。从 v0.1.2 或更早版本升级时，请先关闭 ReviewDesk，再手动运行 v0.3.0 安装程序。 [ReviewDesk-Setup.exe](https://github.com/orDrink/reviewdesk/releases/download/v0.3.0/ReviewDesk-Setup.exe) · [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.3.0/ReviewDesk-Setup.sha256)
 2. 从开始菜单打开 **ReviewDesk**。首次启动可选择已有稿件库的 `data` 文件夹，或使用桌面版的默认稿件库。
 3. Windows 安装版 v0.1.3 起，默认在启动时从 GitHub 检查新版本并自动下载更新包。可在「模型与设置 → 软件更新」调整这两项设置。下载完成后点「退出并安装」并确认，再按 Windows 安装向导操作。升级后可继续使用原有稿件库。 [最新发布](https://github.com/orDrink/reviewdesk/releases/latest) · [安装、校验与备份说明](docs/WINDOWS-DESKTOP.md)
 
-安装包已包含 Python 运行环境。系统缺少 WebView2 Runtime 时可安装微软提供的运行组件。安装包暂未签名，Windows 可能提示「未知发布者」。 [微软 WebView2 下载](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)
+安装包已包含 Python 运行环境。使用本地阅读、批注和手工审稿无需配置模型。系统缺少 WebView2 Runtime 时可安装微软提供的运行组件。安装包暂未签名，Windows 可能提示「未知发布者」。 [微软 WebView2 下载](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)
 
 <details>
 <summary>从源码启动浏览器版</summary>
 
-在 Windows 安装 Python 3.11，解压源码 ZIP 后双击 `start.cmd`。首次启动会安装依赖，完成后浏览器打开 `http://127.0.0.1:8765/`。保持启动窗口打开，关闭时可按 `Ctrl+C`。 [v0.2.0 源码 ZIP](https://github.com/orDrink/reviewdesk/releases/download/v0.2.0/ReviewDesk-v0.2.0-source.zip)
+在 Windows 安装 Python 3.11，解压源码 ZIP 后双击 `start.cmd`。首次启动会安装依赖，完成后浏览器打开 `http://127.0.0.1:8765/`。保持启动窗口打开，关闭时可按 `Ctrl+C`。 [v0.3.0 源码 ZIP](https://github.com/orDrink/reviewdesk/releases/download/v0.3.0/ReviewDesk-v0.3.0-source.zip)
 
 如需更换端口或存放位置，可以在 PowerShell 中执行以下命令。
 
@@ -56,9 +66,9 @@
 
 ReviewDesk 软件以 GNU Affero 通用公共许可证第 3 版发布。稿件、审稿记录和凭据由使用者在本机管理。 [许可证全文](LICENSE)
 
-v0.2.0 Windows 安装包使用 PyMuPDF 1.28.2 和 MuPDF 1.28.2。项目源码及构建脚本见本版源码包，两项 PDF 组件使用原先发布的同版本源码归档。
+v0.3.0 Windows 安装包使用 PyMuPDF 1.28.2 和 MuPDF 1.28.2。项目源码及构建脚本见本版源码包，两项 PDF 组件使用原先发布的同版本源码归档。
 
-- [ReviewDesk v0.2.0 源码及构建脚本](https://github.com/orDrink/reviewdesk/releases/download/v0.2.0/ReviewDesk-v0.2.0-source.zip)
+- [ReviewDesk v0.3.0 源码及构建脚本](https://github.com/orDrink/reviewdesk/releases/download/v0.3.0/ReviewDesk-v0.3.0-source.zip)
 - [PyMuPDF 1.28.2 源码](https://github.com/orDrink/reviewdesk/releases/download/v0.1.0/pymupdf-1.28.2.tar.gz)
 - [MuPDF 1.28.2 源码](https://github.com/orDrink/reviewdesk/releases/download/v0.1.0/mupdf-1.28.2-source.tar.gz)
 
@@ -91,6 +101,7 @@ v0.2.0 Windows 安装包使用 PyMuPDF 1.28.2 和 MuPDF 1.28.2。项目源码及
 
 | 服务 | Base URL | 模型和密钥 |
 | --- | --- | --- |
+| Codex CLI | 本机已登录的 Codex 命令行工具 | 在模型连接选择 Codex CLI，或在运行审稿时单独选用。无需 DeepSeek 密钥。CLI 会连接远程模型服务。 |
 | Ollama | `http://127.0.0.1:11434/v1` | 填已下载的模型名，例如 `qwen3:8b`。本机默认可留空密钥。 [Ollama 接口](https://docs.ollama.com/api/openai-compatibility) |
 | LM Studio | `http://127.0.0.1:1234/v1` | 加载已下载模型并开启本地服务，填服务显示的模型 ID，启用鉴权时填写对应密钥。 [LM Studio 接口](https://lmstudio.ai/docs/developer/openai-compat) |
 | OpenAI | `https://api.openai.com/v1` | 选账号可调用且支持 Chat Completions 的模型，配置 `OPENAI_API_KEY`。 [模型目录](https://developers.openai.com/api/docs/models) |

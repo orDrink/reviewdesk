@@ -56,6 +56,8 @@ class JobRequest(BaseModel):
     language: str = Field(default="简体中文", pattern=LANGUAGES.pattern, max_length=40)
     review_language: str | None = Field(default=None, pattern=LANGUAGES.pattern, max_length=40)
     review_depth: Literal["quick", "standard", "deep"] = "quick"
+    review_engine: Literal["configured", "codex", "hybrid"] = "configured"
+    cli_timeout: int = Field(default=480, ge=5, le=600)
     translation_scope: Literal["front_matter", "full"] = "front_matter"
     template: Literal["journal", "short", "zh"] = "journal"
     compare_previous: StrictBool = False
@@ -82,7 +84,14 @@ class CompleteReviewRequest(BaseModel):
     previous_final_artifact_id: str | None = Field(default=None, min_length=1, max_length=100)
 
 
+class CandidateVote(BaseModel):
+    key: str = Field(pattern=r"^ai:[0-9]{1,7}$")
+    decision: Literal["accepted", "rejected", "pending"]
+    confirmed: StrictBool = False
+
+
 class ReportComposition(BaseModel):
+    include_overview: StrictBool = False
     selected: list[str] = Field(default_factory=list, max_length=100)
     display_language: Literal["bilingual", "zh", "en"] = "bilingual"
     include_requests: StrictBool = False
@@ -238,7 +247,10 @@ class Desk:
                 raise ValueError("请选择有可提取正文的 PDF 或文档附件。")
             if form.compare_previous or form.context_file_ids:
                 self.review_materials(record, form)
-            settings = workflow.validate_settings(self.settings())
+            if form.mode == "translate" and form.review_engine != "configured":
+                raise ValueError("仅翻译任务请直接选择已配置的服务。")
+            settings = workflow.engine_settings(self.settings(), form.review_engine)
+            settings["cli_timeout"] = form.cli_timeout
             if form.page_vision and (record["kind"] != "pdf" or form.mode == "translate" or not form.allow_remote
                                      or not workflow.supports_page_vision(settings)):
                 raise ValueError("原页复核仅用于已授权的官方 deepseek-flash 主稿 PDF 审稿。")
@@ -248,7 +260,8 @@ class Desk:
                 raise HTTPException(403, "需要明确授权将本次任务所选的稿件及附件正文发送给模型服务。")
             workflow.ChatClient(settings, form.allow_remote)
             try:
-                job = self.state.create_job(manuscript_id, form.file_id, form.mode, settings["model"])
+                name = settings["model"] + (" + Codex CLI" if form.review_engine == "hybrid" else "")
+                job = self.state.create_job(manuscript_id, form.file_id, form.mode, name)
             except sqlite3.IntegrityError as error:
                 raise HTTPException(409, "这篇稿件已有任务在运行或排队。") from error
             event = Event()
@@ -390,6 +403,11 @@ class Desk:
             if run_main:
                 mode = "review" if form.mode == "full" and form.translation_scope == "front_matter" else form.mode
                 context = {"usage": usage} if translating else {}
+                if form.local_ocr and file["kind"] == "pdf" and form.mode != "translate":
+                    pdf_path = self.library.file_path(file)
+                    context["figure_reader"] = lambda numbers: workflow.review_evidence.read_figures(
+                        numbers, lambda n: self.pdf_call(pdf_reading.figure_tiles, pdf_path, n),
+                        self.ocr.profile, check_cancelled)
                 if form.page_vision:
                     progress(.14, "准备本次授权的主稿页图")
                     path = self.library.file_path(file)
@@ -420,11 +438,11 @@ class Desk:
                 check_cancelled()
                 if not issue.get("verified"):
                     continue
-                if issue.get("recommended") is False:
-                    continue
                 rects = self.pdf_call(self.library.locate_quote, file_id, issue["page"], issue["quote"]) \
                     if file["kind"] == "pdf" and not issue.get("ocr_quote") else []
-                issue["pdf_located"] = bool(rects)
+                issue.update(pdf_located=bool(rects), rects=rects)
+                if issue.get("recommended") is False:
+                    continue
                 if file["kind"] == "pdf":
                     marks.append({**issue, "file_id": file_id, "rects": rects, "source": "ai"})
             coverage["pdf_located_issues"] = sum(bool(mark["rects"]) for mark in marks)
@@ -918,8 +936,46 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
         return desk.artifact(artifact_id)
 
     @app.get("/api/artifacts/{artifact_id}/candidates")
-    def report_candidates(artifact_id: str):
-        return desk.review_context(artifact_id)[2]
+    def report_candidates(artifact_id: str, reader: bool = False):
+        artifact, manuscript, view = desk.review_context(artifact_id)
+        if reader and artifact["file_id"]:
+            file = desk.library.get_file(artifact["file_id"])
+            if file["kind"] == "pdf" and file["manuscript_id"] == manuscript["id"]:
+                # Historical versions only stored coordinates for recommended annotations.
+                old = {(m["page"], m["quote"], m["comment"]): m for m in manuscript["annotations"]
+                       if m["file_id"] == file["id"] and m["source"] == "ai"}
+                missing_rects = []
+                for issue in view["issues"]:
+                    if issue["source"] != "ai":
+                        continue
+                    page = issue.get("page")
+                    mark = old.get((page, issue.get("quote"), issue.get("comment")))
+                    if mark:
+                        issue.update(annotation_id=mark["id"], rects=mark["rects"])
+                    elif ("rects" not in issue and issue["verified"] and not issue.get("ocr_quote")
+                          and isinstance(page, int) and 1 <= page <= file["page_count"]):
+                        missing_rects.append(issue)
+                if missing_rects:
+                    desk.pdf_call(desk.library.locate_candidates, file["id"], missing_rects)
+        return view
+
+    @app.post("/api/artifacts/{artifact_id}/vote")
+    def vote_candidate(artifact_id: str, form: CandidateVote):
+        with desk.lock:
+            artifact, manuscript, view = desk.review_context(artifact_id)
+            candidate = next((i for i in view["issues"] + view["excluded"] if i["key"] == form.key), None)
+            if not candidate:
+                raise ValueError("该版本没有这条意见。")
+            if form.decision == "accepted" and candidate.get("requires_check") and not form.confirmed:
+                raise ValueError("请先人工核对这条意见的原文证据。")
+            decisions = dict(artifact["data"].get("decisions", {}))
+            if form.decision == "pending":
+                decisions.pop(form.key, None)
+            else:
+                decisions[form.key] = form.decision
+            updated = desk.state.update_review_fields(artifact_id, {"decisions": decisions})
+            fresh = reports.candidate_review(updated, manuscript)
+            return {"key": form.key, "decision": form.decision, "selected": fresh["selected"]}
 
     @app.post("/api/artifacts/{artifact_id}/compose", status_code=201)
     def compose_report(artifact_id: str, form: ReportComposition):
@@ -979,6 +1035,7 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
     def get_settings():
         settings = workflow.public_settings(desk.settings())
         return {**settings, "selection_target": selection_target(settings), "supports_notification_analysis": True,
+                "can_hybrid": workflow.official_deepseek(settings["provider"], settings["base_url"]),
                 "local_ocr_available": desk.ocr.status()["available"]}
 
     @app.put("/api/settings")

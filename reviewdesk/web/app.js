@@ -45,6 +45,7 @@ const providers = {
   lmstudio: ["LM Studio · 本机", "http://127.0.0.1:1234/v1", ""],
   local: ["其他本地模型", "http://127.0.0.1:8000/v1", ""],
   openai: ["OpenAI API", "https://api.openai.com/v1", "OPENAI_API_KEY"],
+  codex: ["Codex CLI · 已登录的本机客户端", "codex://exec", "", "Codex CLI"],
   deepseek: ["DeepSeek API", "https://api.deepseek.com", "DEEPSEEK_API_KEY", "deepseek-flash"],
   compatible: ["其他兼容 API", "", ""],
 };
@@ -109,7 +110,7 @@ const state = {
   readerExpanded: false,
   pdfExplicit: false,
   focusedReportId: "",
-  selectingWords: false, wordSelection: null, wordTranslation: null, selectionConsent: null, issueFilter: "all",
+  selectingWords: false, wordSelection: null, wordTranslation: null, selectionConsent: null, issueFilter: "all", issueScope: "all", readerReview:"", readerData:null,
   route: "overview", manuscripts: [], manuscript: null, settings: null, filter: "all", search: "", sort: "due", calendar: new Date(), selectedDate: "", tab: "pdf", fileId: "", page: 1, zoom: 100, annotationId: "", translationPage: 1, artifactId: "", artifact: null, marking: false, drafts: new Map(),
 };
 
@@ -640,6 +641,7 @@ function settingsPage() {
     </section>
     <div class="items-grid"><section class="panel" id="provider-settings" tabindex="-1"><header class="panel-header"><h2>模型连接</h2>${config.model ? `<span class="status ${config.is_remote ? "due" : "active"}">${config.is_remote ? "远程端点" : "本地端点"}</span>` : '<span class="status">未配置</span>'}</header><div class="panel-body"><form id="settings-form" class="settings-stack"><div class="form-grid">
     <label class="form-field">服务类型<select id="provider-select" name="provider">${options(Object.fromEntries(Object.entries(providers).map(([key, [label]]) => [key, label])), config.provider || "ollama")}</select></label>
+    <p class="hint wide">使用 Codex CLI 请先在本机登录。已设置官方 DeepSeek 时，可在每次审稿时直接选择 DeepSeek、Codex CLI 或协同审稿，无需切换密钥。</p>
     <label class="form-field">请求超时（秒）<input name="timeout" type="number" min="5" max="600" value="${html(config.timeout || 120)}" required></label>
     <label class="form-field wide">API 基础地址<input id="base-url" name="base_url" type="url" value="${html(config.base_url || "http://127.0.0.1:11434/v1")}" required placeholder="http://127.0.0.1:11434/v1"></label>
     <label class="form-field wide">模型标识<input name="model" type="text" value="${html(config.model)}" placeholder="填写已安装或服务商提供的模型名" required></label>
@@ -1045,8 +1047,71 @@ function currentPdf() {
   return selected || latestMainFile(candidates) || candidates[0];
 }
 
+const decisionLabels = {accepted:"已采纳", rejected:"已否决", pending:"待决定"};
+const issueScopes = {all:"全部意见",recommended:"AI 推荐",pending:"待决定",accepted:"已采纳",rejected:"已否决",check:"待核查",manual:"手工批注"};
+function scopeMatch(i, filter) {
+  if (filter === "all") return true;
+  if (filter === "manual") return i.source === "manual";
+  if (filter === "check") return Boolean(i.requires_check || i.audit_status === "uncertain" || i.ocr_quote);
+  if (filter === "recommended") return Boolean(i.recommended);
+  return i.source === "ai" && (i.decision || "pending") === filter;
+}
+function readerVersions() {
+  return artifactsOf("review").filter(x=>x.kind === "review" && x.file_id === state.fileId);
+}
+async function loadReaderCandidates(preferred = "") {
+  const ticket = routeTicket, fileId = state.fileId;
+  const versions = readerVersions();
+  const artifact = versions.find(x=>x.id === (preferred || state.readerReview)) || versions[0];
+  state.readerData = null;
+  state.readerReview = preferred === "annotations" ? preferred : artifact?.id || "";
+  if (!artifact || preferred === "annotations") return;
+  try {
+    const data = await api(artifactAPI(artifact.id)+"/candidates?reader=true");
+    if (routeTicket !== ticket || state.fileId !== fileId || state.readerReview !== artifact.id) return;
+    const issues = [...data.issues, ...(data.excluded || [])].filter(i=>i.source === "ai");
+    state.readerData = {fileId, artifactId:artifact.id, issues:issues.map(i=>({
+      ...i, file_id:fileId, id:i.annotation_id || "candidate-"+i.key, artifactId:artifact.id,
+      page:Number(i.page)>0 && i.page<=currentPdf().page_count ? Number(i.page) : null
+    }))};
+  } catch (error) {
+    if (ticket === routeTicket) toastMessage("候选意见读取失败，当前显示已保存的批注。"+error.message, true);
+  }
+}
 function issuesForFile(fileId) {
-  return (state.manuscript?.annotations || []).filter(issue => String(issue.file_id) === String(fileId));
+  const marks = (state.manuscript?.annotations || []).filter(issue => String(issue.file_id) === String(fileId));
+  if (state.readerData?.fileId !== fileId || !state.readerData.issues.length) return marks;
+  return [...marks.filter(x=>x.source !== "ai"), ...state.readerData.issues];
+}
+function voteControls(issue) {
+  const stateLabel = html(decisionLabels[issue.decision] || "待决定");
+  const control = (label,decision)=>`<button type="button" class="text-button" data-action="candidate-vote" data-id="${html(issue.id)}" data-decision="${decision}" aria-pressed="${decision===issue.decision}">${label}</button>`;
+  return `<div class="vote-actions"><span class="status">${stateLabel}</span>${control("采纳","accepted")}${control("否决","rejected")}${control("撤销","pending")}</div>`;
+}
+async function voteCandidate(control) {
+  const record = state.readerData;
+  const issue = record?.issues.find(x=>x.id === control.dataset.id);
+  if (!issue || record.fileId !== state.fileId) return;
+  const decision = control.dataset.decision;
+  const confirmed = decision === "accepted" && issue.requires_check;
+  if (confirmed && !window.confirm("这条意见含未核实引文、反证或图表疑点。已对照原稿确认仍要采纳吗？")) return;
+  const row = control.closest(".issue");
+  const buttons = row.querySelectorAll("[data-decision]");
+  buttons.forEach(b=>b.disabled=true);
+  try {
+    const result = await api(artifactAPI(record.artifactId)+"/vote", {method:"POST",body:{key:issue.key,decision,confirmed}});
+    issue.decision = decision;
+    const session = reviewSessions.get(record.artifactId);
+    if (session) {
+      if (result.selected.includes(issue.key)) session.selected.add(issue.key);
+      else session.selected.delete(issue.key);
+    }
+    if (state.readerData !== record || !row.isConnected) return;
+    if (!scopeMatch(issue,state.issueScope)) refreshReaderIssues(readerView());
+    else row.querySelector(".vote-actions").outerHTML = voteControls(issue);
+    refreshReaderOverlays(readerView());
+    toastMessage(decisionLabels[decision]+" · 已同步到此版本的起草选择，原稿未改写。");
+  } finally { buttons.forEach(b=>b.disabled=false); }
 }
 
 function issueSeverity(issue) {
@@ -1054,7 +1119,7 @@ function issueSeverity(issue) {
 }
 
 function visibleIssues(fileId) {
-  return issuesForFile(fileId).filter(issue => state.issueFilter === "all" || issueSeverity(issue) === state.issueFilter);
+  return issuesForFile(fileId).filter(issue => (state.issueFilter === "all" || issueSeverity(issue) === state.issueFilter) && scopeMatch(issue,state.issueScope));
 }
 
 function rectCoords(rect) {
@@ -1084,18 +1149,18 @@ function renderIssue(issue, includeJump = true) {
   const active = String(state.annotationId) === String(issue.id);
   const id = html(issue.id);
   const hasAnchor = Boolean(issue.rects?.length);
-  const source = issue.source === "ai" ? "AI" : "手工";
+  const source = issue.source === "ai" ? (issue.recommended ? "AI 推荐" : "AI 候选") : "手工";
   const severity = issueSeverity(issue);
   const status = Number(issue.page) > 0 ? `第 ${Number(issue.page)} 页${hasAnchor ? "" : " · 页级批注"}` : "未定位";
   const comment = issue.comment_zh || issue.comment || issue.comment_en;
   const english = issue.comment_en && issue.comment_en !== comment ? `<details class="issue-english"><summary>英文批注</summary><p lang="en">${html(issue.comment_en)}</p></details>` : "";
-  return `<article class="issue${active ? " active" : ""}" data-issue-id="${id}"><div class="issue-meta"><span class="status ${severity === "critical" ? "major" : severity}">${severityNames[severity]}</span><span class="small muted">${source} · ${status}</span></div>${issue.category ? `<h3>${html(issue.category)}</h3>` : ""}<p>${html(comment)}</p>${english}${issue.quote ? `<blockquote>${html(issue.quote)}</blockquote>` : ""}<div class="issue-actions">${includeJump && Number(issue.page) > 0 ? `<button type="button" class="text-button" data-action="issue-select" data-id="${id}">定位</button>` : ""}<button type="button" class="text-button" data-action="issue-edit" data-id="${id}">编辑</button><button type="button" class="text-button" data-action="issue-delete" data-id="${id}">删除</button></div></article>`;
+  return `<article class="issue${active ? " active" : ""}" data-issue-id="${id}"><div class="issue-meta"><span class="status ${severity === "critical" ? "major" : severity}">${severityNames[severity]}</span><span class="small muted">${source} · ${status}</span></div>${issue.category ? `<h3>${html(issue.category)}</h3>` : ""}<p>${html(comment)}</p>${english}${issue.requires_check || issue.audit_status === "uncertain" ? `<p class="hint review-warning">${html(issue.manual_check || (issue.contradicted ? "存在反证，请先核对" : "证据待核实"))}</p>` : ""}${issue.quote ? `<blockquote>${html(issue.quote)}</blockquote>` : ""}<div class="issue-actions">${includeJump && Number(issue.page) > 0 ? `<button type="button" class="text-button" data-action="issue-select" data-id="${id}">定位</button>` : ""}${issue.artifactId ? voteControls(issue) : `<button type="button" class="text-button" data-action="issue-edit" data-id="${id}">编辑</button><button type="button" class="text-button" data-action="issue-delete" data-id="${id}">删除</button>`}</div></article>`;
 }
 
 function readerIssuesMarkup(file) {
-  const ordered = visibleIssues(file.id).sort((a, b) => Number(Number(a.page) !== state.page) - Number(Number(b.page) !== state.page) || Number(a.page || Infinity) - Number(b.page || Infinity));
+  const ordered = visibleIssues(file.id).sort((a, b) => Number(a.page || Infinity) - Number(b.page || Infinity) || String(a.key || a.id).localeCompare(String(b.key || b.id), "en", {numeric:true}));
   if (ordered.length) return `<div class="issue-list" id="issue-list">${ordered.map(issue => renderIssue(issue)).join("")}</div>`;
-  return state.issueFilter === "all" ? empty("当前 PDF 暂无批注", "可添加页级批注，或在原页框选后标注。", "message", "", true) : empty("没有此等级的批注", "可选择其他等级或查看全部批注。", "message", "", true);
+  return state.issueFilter === "all" && state.issueScope === "all" ? empty("当前 PDF 暂无批注", "可添加页级批注，或在原页框选后标注。", "message", "", true) : empty("没有符合条件的意见", "试试切换状态或问题等级。", "message", "", true);
 }
 
 function reviewLinksMarkup(item) {
@@ -1138,7 +1203,8 @@ function readerPane() {
       <div id="reader-scroll" class="reader-scroll" tabindex="0" aria-label="连续浏览 PDF"><div class="reader-pages" style="width:${state.zoom}%">${pages}</div></div>
     </section>
     <section class="panel" id="reader-issue-panel" aria-label="PDF 批注"><header class="panel-header"><h2>批注</h2>${button("页级批注", "issue-add", "plus")}</header>
-      <div class="reader-issue-filter"><label class="form-field">问题等级<select id="reader-issue-filter">${options({all: "全部批注", ...severityNames}, state.issueFilter)}</select></label><span class="small muted" id="reader-issue-count" role="status">${visibleIssues(file.id).length} / ${issuesForFile(file.id).length} 条</span></div>
+      ${readerVersions().length ? `<label class="form-field reader-version">批注来源<select id="reader-review">${readerVersions().map(x=>option(x.id,artifactVersionName(x),state.readerReview)).join("")}${option("annotations","已保存的批注（含历史标记）", state.readerReview)}</select></label>` : ""}
+      <div class="reader-issue-filter"><label class="form-field">采纳状态<select id="reader-scope">${options(issueScopes,state.issueScope)}</select></label><label class="form-field">问题等级<select id="reader-issue-filter">${options({all: "全部批注", ...severityNames}, state.issueFilter)}</select></label><span class="small muted" id="reader-issue-count" role="status">${visibleIssues(file.id).length} / ${issuesForFile(file.id).length} 条</span></div>
       <div id="reader-issue-results">${readerIssuesMarkup(file)}</div>
     </section></div>`;
 }
@@ -1271,6 +1337,8 @@ function reviewProcess(artifact) {
   return `<div class="review-process">
     <div class="review-process-line"><strong>${html(reviewDepthNames[c.review_depth])}</strong><span>${fmt(u.requests)} 次请求</span><span>${total}</span><span>工作流 ${fmt(c.workflow_seconds)} 秒</span>${c.read_cache_hit ? "<span>已复用本地解析</span>" : ""}</div>
     ${breakdown ? `<p class="hint">候选意见复核　${breakdown}</p>` : ""}
+    ${c.figure_ocr_pages?.length ? `<p class="hint">本地补读图表 · PDF 第 ${c.figure_ocr_pages.map(Number).join("、")} 页</p>` : ""}
+    ${c.table_checks?.length ? `<details><summary>本地跨表与数值核查（${c.table_checks.length}）</summary><p class="hint">以下为程序按印刷行计算的线索，请核对列名、单位与样本范围。</p>${c.table_checks.map(check=>`<p class="hint">${html(check.type === "join" ? check.id+" · "+check.rows.map(row=>"p."+row.page+"　"+row.row).join(" ／ ") : "p."+check.page+" · "+(check.row_prefix || check.prefix)+" · 第 "+check.column+" 列，n="+check.n+"，均值 "+check.mean+(check.sample_sd?"，样本标准差 "+check.sample_sd:"，合计 "+check.sum))}</p>`).join("")}</details>` : ""}
     ${c.corrected_pages ? `<p class="hint">根据唯一匹配的原文校正了 ${fmt(c.corrected_pages)} 条引文的页码。</p>` : ""}
     ${adjust ? `<p class="notice">决策核对　${html(reportDecisions[adjust.from])} → ${html(reportDecisions[adjust.to])}。${html(adjust.reason)}</p>` : ""}
     ${c.editor_check?.reason_zh ? `<p class="hint">独立复核　${html(c.editor_check.reason_zh)}</p>` : ""}
@@ -1279,7 +1347,8 @@ function reviewProcess(artifact) {
       <p class="hint">本文解析 ${fmt(c.read_seconds)} 秒。工作流单独计时，包含请求等待，并行请求的耗时会重叠。</p>
       ${u.reported ? `<p class="hint">输入 ${fmt(u.input)}　输出 ${fmt(u.output)}　缓存命中 ${fmt(u.cached)}　返回用量 ${fmt(u.reported)} / ${fmt(u.requests)} 次</p>` : ""}
       <div class="usage-table"><table><thead><tr><th>阶段</th><th>请求</th><th>输入</th><th>输出</th><th>累计秒</th></tr></thead><tbody>${Object.entries(u.stages || {}).map(([key,x])=>`<tr><td>${html(phases[key] || key)}</td><td>${fmt(x.requests)}</td><td>${x.reported ? fmt(x.input) : "—"}</td><td>${x.reported ? fmt(x.output) : "—"}</td><td>${(Number(x.request_ms)/1000).toFixed(1)}</td></tr>`).join("")}</tbody></table></div>
-      <p class="hint">仅统计服务商返回的 token 数，结算以服务商账单为准。</p>
+      ${Object.entries(u.providers || {}).map(([name,v])=>`<p class="hint">${html(providers[name]?.[0] || name)}　${fmt(v.requests)} 次 · 输入 ${fmt(v.input)} · 输出 ${fmt(v.output)} · 合计 ${fmt(v.total)} tokens</p>`).join("")}
+      <p class="hint">仅统计服务商返回的 token 数，CLI 包含会话开销，结算以服务商账单为准。</p>
     </details></div>`;
 }
 
@@ -1458,32 +1527,49 @@ function candidateCard(issue, session) {
     return `<div${session.display_language === "bilingual" ? ` lang="${language === "zh" ? "zh-CN" : "en"}"` : ""}>${session.display_language === "bilingual" ? `<span class="review-lang-label">${language === "zh" ? "中文" : "English"}</span>` : ""}<p>${html(message)}</p>${revision ? `<p class="review-request"${session.include_requests ? "" : " hidden"}><strong>${language === "zh" ? "建议修改 " : "Suggested revision "}</strong>${html(revision)}</p>` : ""}</div>`;
   }).join("");
   const index = html(issue.key);
-  return `<article class="review-candidate"><div class="review-candidate-meta"><label class="check review-candidate-check"><input type="checkbox" form="review-compose" name="review_issue" value="${index}"${session.selected.has(issue.key) ? " checked" : ""}><span class="status ${style}">${html(severityNames[issue.severity] || "意见")}</span><span class="review-candidate-category">${html(issue.category || (issue.source === "manual" ? "手工批注" : "审稿意见"))}</span></label><small class="muted">${html([issue.source === "manual" ? "手工" : issue.ocr_quote ? "AI · OCR 待核对" : "AI", where].filter(Boolean).join(" · "))}</small></div><div class="review-candidate-text${session.display_language === "bilingual" ? " paired" : ""}">${comment || '<p class="hint">该语言版本待补齐。</p>'}</div>${auditDetails(issue)}${issue.quote ? `<details class="review-quote"><summary>${issue.ocr_quote ? "OCR 引文，需对照原页" : "原文证据"}</summary><blockquote>${html(issue.quote)}</blockquote>${where && files().some(file => file.id === state.artifact?.file_id && file.kind === "pdf") ? `<button type="button" class="text-button" data-action="open-pdf" data-id="${html(state.artifact.file_id)}" data-page="${Number(issue.page)}">对照 PDF 第 ${Number(issue.page)} 页</button>` : ""}</details>` : ""}</article>`;
+  return `<article class="review-candidate"><div class="review-candidate-meta"><label class="check review-candidate-check"><input type="checkbox" form="review-compose" name="review_issue" value="${index}"${issue.excluded ? " disabled" : ""}${session.selected.has(issue.key) ? " checked" : ""}><span class="status ${style}">${html(severityNames[issue.severity] || "意见")}</span><span class="review-candidate-category">${html(issue.category || (issue.source === "manual" ? "手工批注" : "审稿意见"))}</span></label><small class="muted">${html([issue.source === "manual" ? "手工" : issue.ocr_quote ? "AI · OCR 待核对" : "AI", where].filter(Boolean).join(" · "))}</small></div>
+    <div class="candidate-flags">${issue.source === "ai" ? `<span class="status">${issue.recommended ? "AI 推荐" : "候选"}</span><small>${html(decisionLabels[issue.decision] || "待决定")}</small>` : ""}
+    ${where && state.artifact.file_id && pdfFiles().some(x=>x.id===state.artifact.file_id) ? `<button type="button" class="text-button" data-action="open-pdf" data-id="${html(state.artifact.file_id)}" data-page="${Number(issue.page)}" data-key="${index}">定位原页</button>` : ""}</div>
+    ${issue.excluded || issue.manual_check ? `<p class="hint review-warning">${html(issue.manual_check || (issue.contradicted ? "存在反证" : "原文引句未能唯一匹配"))} · 请先到 PDF 核实后采纳</p>` : ""}
+    <div class="review-candidate-text${session.display_language === "bilingual" ? " paired" : ""}">${comment || '<p class="hint">该语言版本待补齐。</p>'}</div>${auditDetails(issue)}${issue.quote ? `<details class="review-quote"><summary>${issue.ocr_quote ? "OCR 引文，需对照原页" : "原文证据"}</summary><blockquote>${html(issue.quote)}</blockquote>${where && files().some(file => file.id === state.artifact?.file_id && file.kind === "pdf") ? `<button type="button" class="text-button" data-action="open-pdf" data-id="${html(state.artifact.file_id)}" data-page="${Number(issue.page)}">对照 PDF 第 ${Number(issue.page)} 页</button>` : ""}</details>` : ""}</article>`;
 }
 
+function assessmentMarkup(session) {
+  const sections = session.data.overview || [];
+  if (!sections.length) return '<p class="hint">此版本未生成整体评审建议。新版审稿会分项评价贡献、设计、推论与修改优先级。</p>';
+  return `<details open class="panel overview-review"><summary>整体结构化评审建议</summary><div class="assessment-grid">${sections.map(x=>
+    `<article><h3>${html(x.title)}</h3>${x.zh && session.display_language !== "en" ? `<p>${html(x.zh)}</p>` : ""}
+    ${x.en && session.display_language !== "zh" ? `<p lang="en">${html(x.en)}</p>` : ""}
+    ${x.pages?.length ? `<small class="muted">PDF 第 ${x.pages.map(Number).join("、")} 页</small>` : ""}</article>`).join("")}</div></details>`;
+}
+function candidateRows(session) {
+  return [...(session.data.issues || []), ...(session.data.excluded || []).map(i=>({...i,excluded:true}))];
+}
+function candidateListMarkup(session) {
+  const matches = candidateRows(session).filter(i=>
+    (session.scope === "selected" ? session.selected.has(i.key) : scopeMatch(i, session.scope)) &&
+    (session.severity === "all" || issueSeverity(i) === session.severity));
+  return matches.length ? matches.map(i=>candidateCard(i, session)).join("") : '<p class="hint">没有符合筛选条件的意见。</p>';
+}
 function reviewWorkbench(session) {
-  const candidates = session.data.issues || [];
-  const primary = candidates.filter(issue => issue.recommended);
-  const extra = candidates.filter(issue => !issue.recommended);
-  const quantitative = issue => issue.source !== "manual" && /(?:公式|方程|矩阵|误差|式\s*[（(0-9]|\b(?:eqs?\.?|equations?|formula|matrix|derivative|metric)\b)/i.test([issue.category, issue.comment_zh, issue.comment_en].join(" "));
-  const checks = extra.filter(quantitative);
-  const additional = extra.filter(issue => !quantitative(issue));
+  const candidates = candidateRows(session);
   const hasSelection = session.selected.size > 0;
   const showZh = session.display_language !== "en";
   const showEn = session.display_language !== "zh";
-  const selectedAdditions = additional.some(issue => session.selected.has(issue.key));
-  const candidateList = candidates.length ? `${primary.map(issue => candidateCard(issue, session)).join("")}${checks.length ? `<details class="review-additional" open><summary>另请核对公式与定量问题（${checks.length}）</summary><p class="hint">以下候选未进入默认意见，核对原页后可勾选。</p>${checks.map(issue => candidateCard(issue, session)).join("")}</details>` : ""}${additional.length ? `<details class="review-additional"${selectedAdditions || !primary.length ? " open" : ""}><summary>其他候选意见（${additional.length}）</summary><div>${additional.map(issue => candidateCard(issue, session)).join("")}</div></details>` : ""}` : '<p class="hint">本版本还没有可选意见。可运行 AI 审稿，或从 PDF 批注起草。</p>';
-  return `<div class="review-board">
+  return assessmentMarkup(session) + `<div class="review-board">
     <section class="panel review-candidates"><header class="panel-header">
       <div><h2>候选意见</h2><p id="review-selection" class="hint" aria-live="polite">已选 ${session.selected.size} / ${candidates.length}</p></div>
       <div class="actions">${candidates.length ? `${button("恢复建议选择", "review-reset-selection")}${button("清空选择", "review-clear-selection")}` : ""}</div>
-    </header><div class="panel-body review-card-stack">${candidateList}</div></section>
+    </header>
+    <div class="reader-issue-filter"><label class="form-field">意见范围<select id="review-scope">${options({...issueScopes,selected:"已勾选"},session.scope)}</select></label><label class="form-field">问题等级<select id="review-severity">${options({all:"全部等级",...severityNames},session.severity)}</select></label></div>
+    <div class="panel-body review-card-stack">${candidateListMarkup(session)}</div></section>
     <section class="panel review-config"><header class="panel-header"><h2>起草设置</h2></header><div class="panel-body">
       <form id="review-compose" class="settings-stack">
         <div class="form-grid">
           <label class="form-field">意见语言<select name="display_language" id="review-language">${options(reportLanguages, session.display_language)}</select></label>
           <label class="form-field">审稿结论<select name="recommendation">${options(reportDecisions, session.recommendation)}</select></label>
         </div>
+        ${session.data.overview?.length ? `<label class="check"><input type="checkbox" name="include_overview"${session.include_overview ? " checked" : ""}>把整体评审建议写入草稿</label>` : ""}
         <label class="check"><input type="checkbox" name="include_requests"${session.include_requests ? " checked" : ""}>附带逐条修改建议</label>
         <div class="actions">
           <button type="submit" class="button primary"${hasSelection ? "" : " disabled"}>${icon("file", 16)}生成选中意见草稿</button>
@@ -1650,7 +1736,6 @@ function paintReader(view) {
     state.page = reading;
     clearWordSelection();
     updateReaderPageControls(view);
-    refreshReaderIssues(view);
   }
   const first = Math.max(1, Math.min(reading, pageAtOffset(view, top)) - 1);
   const last = Math.min(pages.length, Math.max(reading, pageAtOffset(view, top + viewport.clientHeight)) + 1);
@@ -1672,6 +1757,15 @@ function paintReader(view) {
 
 function wireReader(position) {
   readerResize?.disconnect();
+  const session = activeReviewSession();
+  const cards = document.querySelector(".review-card-stack");
+  if (session && cards) {
+    cards.scrollTop = session.scroll || 0;
+    if (session.windowScroll != null) {
+      window.scrollTo(0,session.windowScroll);
+      session.windowScroll=null;
+    }
+  }
   const viewport = document.querySelector("#reader-scroll");
   const file = viewport && currentPdf();
   if (!file) return;
@@ -1689,6 +1783,15 @@ function wireReader(position) {
   viewport.addEventListener("scroll", () => queueReaderFrame(view), {passive: true});
   readerResize = new ResizeObserver(() => queueReaderFrame(view));
   readerResize.observe(viewport);
+  if (state.pendingIssue) {
+    const target = state.readerData?.issues.find(i=>i.key===state.pendingIssue);
+    state.pendingIssue = "";
+    if (target) {
+      selectIssue(target, false);
+      const card = document.querySelector("#issue-list .issue.active");
+      if (card) card.parentElement.scrollTop += card.getBoundingClientRect().top - card.parentElement.getBoundingClientRect().top;
+    }
+  }
 }
 
 function setManuscript(data) {
@@ -1707,6 +1810,10 @@ function setManuscript(data) {
 }
 
 async function loadArtifact(preferredId = "") {
+  if (state.tab === "pdf" && state.manuscript) {
+    await loadReaderCandidates(state.readerReview);
+    return;
+  }
   if (!state.manuscript || !["report", "translation"].includes(state.tab)) return;
   const ticket = routeTicket;
   const versions = state.tab === "report" ? reviewVersions() : artifactsOf("translation");
@@ -1720,6 +1827,7 @@ async function loadArtifact(preferredId = "") {
   const manuscriptId = state.manuscript.id;
   const tab = state.tab;
   state.artifactId = id;
+  if (tab === "report" && preferred?.kind !== "final_review") state.readerReview = id;
   const data = String(state.artifact?.id) === String(id) ? state.artifact : await api(artifactAPI(id));
   if (ticket === routeTicket && tab === state.tab && manuscriptId === state.manuscript?.id && id === state.artifactId) {
     state.artifact = data;
@@ -1737,7 +1845,8 @@ function setReviewSession(id, data) {
   const sourceSummary = data.summary || "";
   const legacyIsZh = /[\u3400-\u9fff]/.test(sourceSummary);
   reviewSessions.set(id, {
-    data, selected: new Set(selected), dirty,
+    data, selected: new Set(selected), dirty, scroll:current?.scroll, windowScroll:current?.windowScroll, scope:current?.scope || "all", severity:current?.severity || "all",
+    include_overview:read("include_overview",data.include_overview === true),
     display_language: read("display_language", Object.hasOwn(reportLanguages, data.display_language) ? data.display_language : "bilingual"),
     include_requests: read("include_requests", data.include_requests === true),
     summary_zh: read("summary_zh", data.summary_zh || (legacyIsZh ? sourceSummary : "")),
@@ -1756,14 +1865,14 @@ function activeReviewSession() {
 }
 
 function updateReviewSelection(session) {
-  document.querySelector("#review-selection").textContent = `已选 ${session.selected.size} / ${(session.data.issues || []).length}`;
+  document.querySelector("#review-selection").textContent = `已选 ${session.selected.size} / ${candidateRows(session).length}`;
   document.querySelector('#review-compose button[type="submit"]').disabled = session.selected.size === 0;
 }
 
 function resetReviewSelection(restore) {
   const session = activeReviewSession();
   if (!session?.data) return;
-  session.selected = new Set(restore ? session.data.issues.filter(issue => issue.recommended).map(issue => issue.key) : []);
+  session.selected = new Set(restore ? session.data.issues.filter(issue => issue.decision === "accepted" || (issue.recommended && issue.decision !== "rejected")).map(issue => issue.key) : []);
   session.dirty.add("selected");
   for (const field of document.querySelectorAll('[name="review_issue"]')) field.checked = session.selected.has(field.value);
   updateReviewSelection(session);
@@ -1775,7 +1884,7 @@ async function composeReview() {
   const id = state.artifact.id;
   const ticket = routeTicket;
   const body = {
-    selected: [...session.selected], display_language: session.display_language, include_requests: session.include_requests,
+    selected: [...session.selected], display_language: session.display_language, include_requests: session.include_requests, include_overview: session.include_overview,
     summary_zh: session.summary_zh.trim(), summary_en: session.summary_en.trim(), recommendation: session.recommendation,
   };
   const draft = await api(`${artifactAPI(id)}/compose`, {method: "POST", body});
@@ -1844,6 +1953,7 @@ async function route() {
       state.zoom = state.preferences.pdf_zoom;
       state.annotationId = "";
       state.issueFilter = "all";
+      state.issueScope = "all"; state.readerReview = ""; state.readerData = null;
       endWordMode();
       state.artifact = null;
       state.artifactId = "";
@@ -2567,11 +2677,20 @@ function selectIssue(issue, fromOverlay) {
     updateReaderPageControls(view);
     paintReader(view);
     refreshReaderOverlays(view);
-    refreshReaderIssues(view);
+    for (const el of document.querySelectorAll(".issue[data-issue-id]")) {
+      el.classList.toggle("active", el.dataset.issueId === String(issue.id));
+    }
   }
   const targetAttribute = fromOverlay ? "data-issue-id" : "data-id";
   const target = [...document.querySelectorAll(fromOverlay ? ".issue.active" : ".overlay.active")].find(element => element.getAttribute(targetAttribute) === String(issue.id));
-  if (target && fromOverlay) target.scrollIntoView({block: "nearest"});
+  if (target && fromOverlay) {
+    const list = target.closest(".issue-list");
+    if (list) {
+      const bounds = list.getBoundingClientRect(), item = target.getBoundingClientRect();
+      if (item.top < bounds.top) list.scrollTop += item.top - bounds.top;
+      else if (item.bottom > bounds.bottom) list.scrollTop += Math.min(item.top - bounds.top, item.bottom - bounds.bottom);
+    }
+  }
   else if (target && view) {
     const sheet = view.pages[state.page - 1];
     view.viewport.scrollTop = sheet.offsetTop + target.offsetTop - view.viewport.clientHeight * .3;
@@ -2585,7 +2704,7 @@ async function workflowModal(mode, translationScope = "front_matter") {
   const config = await api("/api/settings");
   if (ticket !== routeTicket || dialog.open) return;
   const eligible = files().filter(file => ["pdf", "document"].includes(file.kind) && Number(file.page_count) > 0);
-  if (!config.model || !config.base_url) {
+  if (mode === "translate" && (!config.model || !config.base_url)) {
     modal("设置模型后继续", `<p class="hint">先填写模型名称和 API 地址，再发起翻译或审稿。</p><div class="actions spaced"><a class="button primary" href="#settings" id="open-settings">打开模型设置</a>${button("关闭", "dialog-close")}</div>`);
     dialog.querySelector("#open-settings").addEventListener("click", () => dialog.close());
     return;
@@ -2603,13 +2722,20 @@ async function workflowModal(mode, translationScope = "front_matter") {
   const defaultFile = explicitMain ? active : latestMainFile(eligible) || active || eligible[0];
   const fileLabel = file => [file.name, materialLabel(file), `${file.page_count} 页`].filter(Boolean).join(" · ");
   const translationFields = translate ? `<label class="form-field">翻译范围<select name="translation_scope">${options(translationScopeNames, translationScope)}</select></label>${formRow("译文语言", "language", "简体中文", 'required maxlength="40"')}` : "";
+  const engines = {};
+  if (config.model && config.base_url && config.provider !== "codex") engines.configured = config.can_hybrid ? "DeepSeek 单独审稿 · " + config.model : "当前模型 · " + config.model;
+  engines.codex = "Codex CLI 单独审稿";
+  if (config.can_hybrid) engines.hybrid = "协同审稿 · DeepSeek 初审 + Codex CLI 复核定稿";
+  const enginePicker = review ? `<label class="form-field wide">审稿引擎<select name="review_engine">${options(engines, Object.keys(engines)[0])}</select>
+    <span class="hint" id="engine-explanation"></span></label>
+    <label class="form-field wide" id="cli-timeout" hidden>Codex CLI 单次超时（秒）<input type="number" name="cli_timeout" min="5" max="600" value="480"></label>` : "";
   const pdfOptions = `<div class="settings-stack wide" id="workflow-pdf-options">
     ${review ? '<p class="hint">合并文件会优先审读清稿。识别出的作者回复仅供核对，任务完成后可在阅读详情中查看实际页码。</p>' : ""}
-    <label class="check"${config.local_ocr_available ? "" : " hidden"}><input type="checkbox" name="local_ocr"${config.local_ocr_available ? " checked" : " disabled"}><span>本地 OCR 补读扫描页和图片公式<br><small>识别在本机完成。识别有分歧的公式不作为正文发送。</small></span></label>
+    <label class="check"${config.local_ocr_available ? "" : " hidden"}><input type="checkbox" name="local_ocr"${config.local_ocr_available ? " checked" : " disabled"}><span>本地 OCR 补读扫描页、图片公式与争议图表<br><small>识别在本机完成。识别有分歧的公式不作为正文发送。</small></span></label>
     <div class="settings-stack" data-ocr-controls${config.local_ocr_available ? " hidden" : ""}>正在检测本地 OCR…</div>
     ${review && config.supports_page_vision ? '<label class="check"><input type="checkbox" name="page_vision"><span>原页看图复核<br><small>额外发送最多 12 张主稿整页图给 DeepSeek，优先核对公式、图表和扫描页。可能含作者信息，并增加用量。</small></span></label>' : ""}
   </div>`;
-  modal(`运行${name}`, `<form id="workflow-form"><p class="hint">${html(config.model)} · ${config.is_remote ? "远程服务" : "本机端点"}</p><div class="form-grid spaced"><label class="form-field wide">处理文件<select name="file_id">${eligible.map(file => option(file.id, fileLabel(file), defaultFile.id)).join("")}</select></label>${translationFields}${review ? `${depthPicker()}<label class="form-field">审稿模板<select id="job-template" name="template">${options(templateNames, "journal")}</select></label>${formRow("审稿意见语言", "review_language", "English", 'required maxlength="40"', !translate)}<div class="settings-stack wide" id="workflow-materials" hidden></div>` : ""}${pdfOptions}<label class="check wide"><input type="checkbox" name="allow_ai" required>我已确认期刊允许对该稿件使用所选 AI 服务。</label>${config.is_remote ? '<label class="check wide"><input type="checkbox" name="allow_remote" required><span id="workflow-remote-consent"></span></label>' : ""}</div>${submitRow(`开始${name}`)}</form>`);
+  modal(`运行${name}`, `<form id="workflow-form"><p class="hint">${review ? "本次任务单独选择审稿引擎" : html(config.model)}</p><div class="form-grid spaced">${enginePicker}<label class="form-field wide">处理文件<select name="file_id">${eligible.map(file => option(file.id, fileLabel(file), defaultFile.id)).join("")}</select></label>${translationFields}${review ? `${depthPicker()}<label class="form-field">审稿模板<select id="job-template" name="template">${options(templateNames, "journal")}</select></label>${formRow("审稿意见语言", "review_language", "English", 'required maxlength="40"', !translate)}<div class="settings-stack wide" id="workflow-materials" hidden></div>` : ""}${pdfOptions}<label class="check wide"><input type="checkbox" name="allow_ai" required>我已确认期刊允许对该稿件使用所选 AI 服务。</label>${config.is_remote || review ? '<label class="check wide"><input type="checkbox" name="allow_remote" required><span id="workflow-remote-consent"></span></label>' : ""}</div>${submitRow(`开始${name}`)}</form>`);
   const form = dialog.querySelector("form");
   const choice = form.elements.file_id;
   const materials = form.querySelector("#workflow-materials");
@@ -2618,13 +2744,31 @@ async function workflowModal(mode, translationScope = "front_matter") {
   function updateConsent() {
     if (!remoteConsent) return;
     const input = form.elements.allow_remote;
+    const engine = form.elements.review_engine?.value || "configured";
+    const remote = engine !== "configured" || config.is_remote;
+    input.closest("label").hidden = !remote;
+    input.disabled = !remote;
+    input.required = remote;
+    if (review) {
+      form.querySelector("#cli-timeout").hidden = engine === "configured";
+      form.querySelector("#engine-explanation").textContent = ({
+        configured: "本次仅使用已配置的模型。",
+        codex: "使用本机已登录的 Codex CLI，将文本发送至 Codex。无需 DeepSeek 密钥。",
+        hybrid: "DeepSeek 负责规划和初审，Codex CLI 负责反证核查与定稿。两者均接收稿件文本。"
+      })[engine] + (translate ? " 翻译使用" + (engine === "codex" ? " Codex CLI。" : "当前配置的模型。") : "");
+      if (form.elements.page_vision) {
+        form.elements.page_vision.closest("label").hidden = engine === "codex";
+        if (engine === "codex") form.elements.page_vision.checked = false;
+      }
+    }
     const primary = eligibleById.get(choice.value);
     const previous = form.elements.compare_previous?.checked ? eligibleById.get(String(primary.previous_file_id)) : null;
     const support = [...form.querySelectorAll('[name="context_file_id"]:checked')].map(control => eligibleById.get(control.value));
     const names = [primary, previous, ...support].filter(Boolean).map(file => file.name).join("、");
     const extra = form.elements.page_vision?.checked ? "，并将最多 12 张主稿整页图发送至官方 DeepSeek" : "";
     const scope = form.elements.local_ocr?.checked ? "和本地 OCR 转写" : "";
-    remoteConsent.textContent = `我同意将 ${names} 的本次处理所需文本${scope}发送到已配置的远程端点${extra}。`;
+    const service = engine === "hybrid" ? "官方 DeepSeek 和 Codex CLI" : engine === "codex" ? "Codex CLI" : config.model;
+    remoteConsent.textContent = `我同意将 ${names} 的本次处理所需文本${scope}发送到 ${service}${extra}。`;
     input.checked = false;
   }
 
@@ -2652,6 +2796,7 @@ async function workflowModal(mode, translationScope = "front_matter") {
       updateConsent();
     });
   }
+  form.elements.review_engine?.addEventListener("change", updateConsent);
   choice.addEventListener("change", updateReviewMaterials);
   materials?.addEventListener("change", updateConsent);
   form.querySelector("#workflow-pdf-options").addEventListener("change", updateConsent);
@@ -2839,7 +2984,19 @@ const actionHandlers = {
   "edit-metadata": () => metadataModal(),
   "extract-metadata": () => metadataModal(true),
   "add-files": () => importModal(true),
-  "open-pdf": control => { state.fileId = control.dataset.id; state.pdfExplicit = true; state.page = Number(control.dataset.page) || 1; state.annotationId = ""; location.hash = manuscriptURL(state.manuscript.id); },
+  "candidate-vote": voteCandidate,
+  "open-pdf": control => {
+    state.fileId = control.dataset.id; state.pdfExplicit = true; state.page = Number(control.dataset.page) || 1;
+    state.annotationId = ""; state.pendingIssue = control.dataset.key || "";
+    if (state.pendingIssue) { state.issueScope = "all"; state.issueFilter = "all"; }
+    const session = activeReviewSession();
+    if (session) {
+      session.scroll = document.querySelector(".review-card-stack")?.scrollTop || 0;
+      session.windowScroll = window.scrollY;
+      state.readerReview = state.artifact.id;
+    }
+    location.hash = manuscriptURL(state.manuscript.id);
+  },
   "open-text": control => textModal(files().find(file => String(file.id) === control.dataset.id), Number(control.dataset.page) || 1),
   "page-prev": () => setPage(state.page - 1),
   "page-next": () => setPage(state.page + 1),
@@ -2911,7 +3068,7 @@ document.addEventListener("click", async event => {
   }
   try {
     if (["issue-select", "issue-edit", "issue-delete"].includes(action)) {
-      const issue = state.manuscript?.annotations?.find(item => String(item.id) === control.dataset.id);
+      const issue = issuesForFile(state.fileId).find(item => String(item.id) === control.dataset.id);
       if (!issue) return;
       if (action === "issue-select") selectIssue(issue, control.classList.contains("overlay"));
       else if (action === "issue-edit") issueModal(issue);
@@ -2948,11 +3105,29 @@ document.addEventListener("change", async event => {
       field.form.querySelector("#workspace-action-hint").textContent = workspaceOperationHints[field.value] || "";
     }
     if (field.id === "reader-file") {
+      state.issueScope = "all"; state.annotationId = "";
       endWordMode();
       state.fileId = field.value;
       state.pdfExplicit = true;
+      await loadReaderCandidates();
       setPage(1);
       document.getElementById(field.id)?.focus({preventScroll: true});
+    }
+    if (field.id === "review-scope" || field.id === "review-severity") {
+      const session = activeReviewSession();
+      session[field.id === "review-scope" ? "scope" : "severity"] = field.value;
+      document.querySelector(".review-card-stack").innerHTML = candidateListMarkup(session);
+    }
+    if (field.id === "reader-review") {
+      await loadReaderCandidates(field.value);
+      if (state.tab === "pdf") {
+        if (state.readerData) state.artifactId = state.readerData.artifactId;
+        updateIssueFilter(state.issueFilter);
+      }
+    }
+    if (field.id === "reader-scope") {
+      state.issueScope = field.value;
+      updateIssueFilter(state.issueFilter);
     }
     if (field.id === "reader-issue-filter") updateIssueFilter(field.value);
     if (field.id === "page-number") setPage(field.value);
@@ -2989,6 +3164,10 @@ function updateReviewForm(field) {
     else session.selected.delete(field.value);
     session.dirty.add("selected");
     updateReviewSelection(session);
+    if (session.scope === "selected") document.querySelector(".review-card-stack").innerHTML = candidateListMarkup(session);
+  } else if (key === "include_overview") {
+    session.include_overview = field.checked;
+    session.dirty.add(key);
   } else if (key === "display_language" || key === "recommendation" || key === "include_requests") {
     session[key] = key === "include_requests" ? field.checked : field.value;
     session.dirty.add(key);

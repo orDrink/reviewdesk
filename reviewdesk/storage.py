@@ -301,6 +301,28 @@ def _locate_words(words, phrase):
     return next(iter(found.values())) if len(found) == 1 else []
 
 
+def _page_words(selected):
+    words = [(word, _quote_text(word[4])) for word in pdf_reading.reading_words(selected)]
+    return [(word, text) for word, text in words if text]
+
+
+def _quote_boxes(selected, words, phrase):
+    boxes = _locate_words(words, phrase)
+    # The scientific extractor wraps numeric superscripts in braces. Keep the
+    # whole phrase, minus sign and digits, and require a unique word-box match.
+    if not boxes and len(phrase) >= 25 and sum(c.isalpha() for c in phrase) >= 12:
+        plain = re.sub(r"(?<=[\w)])\^\{([+−–-]?\d{1,3})\}", r"\1", phrase)
+        if plain != phrase:
+            boxes = _locate_words(words, plain)
+    line_boxes = {}
+    for word in boxes:
+        key = (word[5], word[6])
+        box = fitz.Rect(word[:4])
+        line_boxes[key] = (line_boxes[key] | box) if key in line_boxes else box
+    rectangles = [_normalize_box(selected, box) for box in line_boxes.values()]
+    return [box for box in rectangles[:60] if box[0] < box[2] and box[1] < box[3]]
+
+
 def _normalize_box(page, rectangle):
     display = fitz.Rect(rectangle) * page.rotation_matrix
     bounds = page.rect
@@ -1029,15 +1051,19 @@ class Storage:
             return []
         with self._pdf(file_id) as document:
             selected = self._pdf_page(document, page)
-            words = [(word, _quote_text(word[4])) for word in pdf_reading.reading_words(selected)]
-            words = [(word, text) for word, text in words if text]
-            line_boxes = {}
-            for word in _locate_words(words, phrase):
-                key = (word[5], word[6])
-                box = fitz.Rect(word[:4])
-                line_boxes[key] = (line_boxes[key] | box) if key in line_boxes else box
-            rectangles = [_normalize_box(selected, box) for box in line_boxes.values()]
-            return [box for box in rectangles[:60] if box[0] < box[2] and box[1] < box[3]]
+            return _quote_boxes(selected, _page_words(selected), phrase)
+
+    def locate_candidates(self, file_id, items):
+        """One PDF open for historical candidates, reusing the word list for a page."""
+        with self._pdf(file_id) as document:
+            page = None
+            for item in sorted(items, key=lambda x: x["page"]):
+                if page != item["page"]:
+                    page = item["page"]
+                    selected = self._pdf_page(document, page)
+                    words = _page_words(selected)
+                quote = _quote_text(item.get("quote") or "")
+                item["rects"] = _quote_boxes(selected, words, quote) if 5 <= len(quote) <= 2000 else []
 
     def annotated_pdf(self, file_id, annotations):
         colors = {

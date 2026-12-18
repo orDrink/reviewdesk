@@ -49,15 +49,23 @@ def candidate_review(artifact: dict, manuscript: dict) -> dict:
     data = artifact["data"]
     language = data.get("language") or artifact["language"]
     overrides = data.get("candidate_overrides") or {}
-    found, keys = [], set()
+    found, keys, excluded = [], set(), []
+    decisions = data.get("decisions") or {}
 
     def add(key, item, source):
         if key in keys:
             return
         entry = _candidate(key, item, source, language, overrides)
-        if entry["comment"] and entry["verified"] and not (source == "ai" and entry.get("contradicted")):
-            keys.add(key)
-            found.append(entry)
+        if not entry["comment"]:
+            return
+        entry["decision"] = decisions.get(key, "pending")
+        unsafe = not entry["verified"] or bool(entry.get("contradicted"))
+        entry["requires_check"] = unsafe or bool(entry.get("manual_check") or entry.get("editor_hold"))
+        if unsafe and entry["decision"] != "accepted":
+            excluded.append(entry)
+            return
+        keys.add(key)
+        found.append(entry)
 
     for note in manuscript["annotations"]:
         if note["source"] == "manual" and (not artifact["file_id"] or note["file_id"] == artifact["file_id"]):
@@ -77,13 +85,16 @@ def candidate_review(artifact: dict, manuscript: dict) -> dict:
                  and MINOR_FORMAT.search(str(item.get("category", "")))][:3]
         recommended = cores + small
     selection = data.get("selected_keys", recommended)
-    selected = [key for key in selection if key in keys]
-    priorities = {key: index for index, key in enumerate(selected + [k for k in recommended if k not in selected])}
-    found.sort(key=lambda issue: (priorities.get(issue["key"], len(priorities)), issue["severity"] not in MAJOR))
+    selected = [key for key in selection if key in keys and decisions.get(key) != "rejected"]
+    selected.extend(k for k, value in decisions.items() if value == "accepted" and k in keys and k not in selected)
+    # The list's order depends only on immutable model rank and source order.
+    found.sort(key=lambda issue: issue.get("recommendation_rank", float("inf")))
     for item in found:
         item["recommended"] = item["key"] in recommended
 
-    return {"issues": found, "selected": selected, "display_language": data.get("display_language", "bilingual"),
+    return {"issues": found, "selected": selected, "excluded": excluded,
+            "include_overview": bool(data.get("include_overview")), "overview": data.get("overview", []),
+            "display_language": data.get("display_language", "bilingual"),
             "include_requests": bool(data.get("include_requests")),
             "recommendation": data.get("recommendation") or "undecided",
             "decision_reason_zh": data.get("decision_reason_zh", ""), "decision_reason_en": data.get("decision_reason_en", ""),
@@ -98,10 +109,14 @@ def selected_issues(view: dict, keys: list[str]) -> list[dict]:
 
 
 def compose(artifact: dict, manuscript: dict, view: dict, *, selected: list[str], display_language: str,
-            include_requests: bool, summary_zh: str, summary_en: str, recommendation: str) -> dict:
+            include_requests: bool, summary_zh: str, summary_en: str, recommendation: str,
+            include_overview: bool = False) -> dict:
     chosen = selected_issues(view, selected)
     report = {**artifact["data"], "source_artifact_id": artifact["id"], "edited": False,
               "selected_keys": [item["key"] for item in chosen], "display_language": display_language,
+              "include_overview": include_overview,
+              "decisions": {k: v for k, v in (artifact["data"].get("decisions") or {}).items()
+                            if (v == "accepted") == (k in selected)},
               "include_requests": include_requests, "summary_zh": summary_zh.strip(), "summary_en": summary_en.strip(),
               "summary": (summary_zh if display_language == "zh" else summary_en or summary_zh).strip(),
               "recommendation": recommendation,

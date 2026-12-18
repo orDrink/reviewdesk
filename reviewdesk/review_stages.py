@@ -4,7 +4,7 @@ from decimal import Decimal
 from threading import Lock
 import re
 
-from . import review_context
+from . import review_context, review_evidence
 
 DEPTHS = {"quick", "standard", "deep"}
 PASSES = {
@@ -89,10 +89,13 @@ class Usage:
     def __init__(self):
         self.lock = Lock()
         self.tasks = {}
+        self.providers = {}
 
-    def record(self, task, usage, seconds):
+    def record(self, task, usage, seconds, provider=None):
         with self.lock:
             row = self.tasks.setdefault(task, Counter())
+            if provider:
+                self.providers[task] = provider
             row["requests"] += 1
             row["request_ms"] += round(seconds * 1000)
             if not isinstance(usage, dict):
@@ -120,7 +123,11 @@ class Usage:
             totals = Counter()
             for row in self.tasks.values():
                 totals.update(row)
-            return {**totals, "stages": {name: dict(row) for name, row in self.tasks.items()}}
+            by_provider = {}
+            for task, provider in self.providers.items():
+                by_provider.setdefault(provider, Counter()).update(self.tasks[task])
+            return {**totals, "stages": {name: dict(row) for name, row in self.tasks.items()},
+                    "providers": {k: dict(v) for k, v in by_provider.items()}}
 
 
 def _str(value, size=220):
@@ -150,12 +157,14 @@ def outline(client, call, source, roles, large):
     result = call(client, {
         "task": "study_map", "source": excerpts,
         "instruction": "Use these potentially incomplete page previews only for planning. Return JSON with objective, "
+        "article_type (review for a survey or literature synthesis, experiment, theory, or other), "
         "design, main_claim, assumptions (each a short Chinese string <= 100 characters). Distinguish claims from "
         "measured results. Do not review or infer missing information yet. Provide priority_pages, a ranked array "
         "of up to 12 integer PDF page numbers to visually check consequential equations, method and result tables "
         "and key figures. Prefer actual content over references to figures. Never invent numbers.",
     }, lambda d: bool(_str(d.get("objective")) and _str(d.get("main_claim"))), max_tokens=1100)
     return {**{k: _str(result.get(k), 180) for k in ("objective", "design", "main_claim", "assumptions")},
+            "article_type": result.get("article_type") if result.get("article_type") in ("review","experiment","theory") else "other",
             "priority_pages": _numbers(result.get("priority_pages"), source), "preview_pages": chosen}
 
 
@@ -216,6 +225,14 @@ def audit(client, call, issues, evidence, source, roles, replies, plan, coverage
             "clauses. A narrower, supported concern is preferable to an exaggerated claim. Do not invent new issues. "
             + PRECISION,
         }
+        if large:
+            payload["printed_table_checks"] = coverage.get("table_checks", [])
+            payload["figure_clues"] = coverage.get("figure_clues", [])
+            for r in refs:
+                r["figures_to_check"] = issues[r["index"]].get("figure_pages", [])
+        payload["instruction"] += review_evidence.RULES + (
+            " For each finding identify strongest contrary evidence before deciding. Withhold unsupported "
+            "negative claims as uncertain. Merge issues sharing the same mechanism, not independent errors.")
         def valid(data):
             rows = data.get("checks")
             return isinstance(rows, list) and {row["index"] for row in rows if isinstance(row, dict)

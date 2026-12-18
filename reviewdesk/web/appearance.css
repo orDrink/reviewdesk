@@ -129,3 +129,30 @@
 .report-edit-status[data-dirty="true"] { font-weight: 650; color: #795017; }
 .report-export-hint { margin: 12px 0 7px; }
 .report-export-actions { gap: 8px; }
+.reader-version { padding: 10px 12px 0; }
+.reader-version select, .reader-issue-filter select { min-width: 0; width: 100%; font-size: .85rem; }
+#reader-issue-panel { min-width: 0; }
+#reader-issue-panel .reader-issue-filter { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:7px; }
+#reader-issue-count { grid-column:1 / -1; padding:0; }
+#reader-issue-panel .issue-list { max-height: max(350px, calc(100dvh - 341px)); overflow-anchor:none; }
+.vote-actions, .candidate-flags { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.main[data-route="manuscript"] :is(.candidate-flags, .issue-actions, .review-quote) .text-button,
+.main[data-route="manuscript"] .issue-english summary { color:var(--prussian); }
+.main[data-route="manuscript"] .vote-actions button { padding:3px 5px; border:1px solid transparent; border-radius:4px; text-decoration:none; }
+.main[data-route="manuscript"] .vote-actions button:hover,
+.main[data-route="manuscript"] .vote-actions button[aria-pressed=true]:not([data-decision="pending"]) { background:var(--theme-tint); border-color:currentColor; font-weight:700; }
+.main[data-route="manuscript"] .vote-actions button[data-decision="rejected"] { color:var(--danger); }
+.main[data-route="manuscript"] .vote-actions button[data-decision="pending"][aria-pressed=true] { visibility:hidden; }
+#reader-issue-panel .status { white-space:nowrap; }
+.issue-actions { align-items:center; }
+.candidate-flags { margin-top:7px; color:var(--inner-muted); }
+.candidate-flags button { margin-left:auto; }
+.main .review-warning { color:var(--danger); font-size:.85rem; }
+.review-card-stack { max-height:min(78vh,1050px); overflow:auto; scrollbar-gutter:stable; }
+.overview-review > summary { padding:15px 20px; cursor:pointer; font-size:1.06rem; font-weight:650; color:var(--prussian); }
+.assessment-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); gap:12px; padding:0 18px 18px; }
+.assessment-grid article { background:var(--theme-tint); padding:15px; border-top:2px solid var(--prussian); overflow-wrap:anywhere; }
+.assessment-grid h3 { font-size:1rem; margin:0 0 8px; }
+.assessment-grid p { font-size:.93rem; line-height:1.62; margin:7px 0; }
+.assessment-grid p[lang=en] { font-family:Georgia,serif; font-size:1rem; }
+@media(min-width:1000px) { .reader-grid:not(.reader-expanded) { grid-template-columns:minmax(0,1fr) clamp(313px,26vw,385px); } }

@@ -21,7 +21,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from . import review_context, review_stages
+from . import review_context, review_stages, codex_cli, review_evidence
 from .credentials import DEEPSEEK_ENV, official_deepseek, resolve_api_key
 from .storage_imports import DATE_TOKENS, MONTH_NAME, measured_date
 
@@ -175,10 +175,25 @@ def _setting_url(provider: str, value: str) -> tuple[str, bool]:
     return urlunsplit((parsed.scheme, netloc, path, "", "")), not loopback
 
 
+def engine_settings(settings, engine):
+    """Job-scoped routing. Never replace the stored endpoint or its credentials."""
+    if engine == "codex":
+        return validate_settings({"provider": "codex", "timeout": settings.get("timeout", 180)})
+    config = validate_settings(settings)
+    if engine == "hybrid":
+        if not official_deepseek(config["provider"], config["base_url"]):
+            raise WorkflowError("协同模式需要先配置官方 DeepSeek 接口。")
+        config["review_engine"] = "hybrid"
+    return config
+
+
 def validate_settings(settings: Mapping[str, Any] | None) -> dict[str, Any]:
     settings = settings or {}
     provider = _text(settings.get("provider")).lower() or "ollama"
     provider = PROVIDER_ALIASES.get(provider, provider)
+    if provider == "codex":
+        local = validate_settings({"provider": "ollama", "timeout": settings.get("timeout", 180)})
+        return {**local, "provider": "codex", "model": "Codex CLI", "base_url": "codex://exec", "is_remote": True}
     if provider not in PROVIDER_URLS:
         raise WorkflowError("未知的模型服务类型。")
     endpoint, is_remote = _setting_url(provider, _text(settings.get("base_url")))
@@ -250,6 +265,16 @@ class ChatClient:
             raise WorkflowError("请先确认本次操作可以使用所配置的外部模型服务。")
         self.provider = self.config["provider"]
         self.official_deepseek = official_deepseek(self.provider, self.config["base_url"])
+        self.hybrid = settings.get("review_engine") == "hybrid" and self.official_deepseek
+        self.codex = self.provider == "codex"
+        self.extended = self.official_deepseek or self.codex
+        self.cli = None
+        self.cli_timeout = settings.get("cli_timeout", self.config["timeout"])
+        if self.codex or self.hybrid:
+            try:
+                self.cli = codex_cli.executable()
+            except codex_cli.CliError as exc:
+                raise WorkflowError(str(exc)) from exc
         self.review_images: dict[int, bytes] = {}
         self.review_depth = None
         self.usage = review_stages.Usage()
@@ -312,8 +337,15 @@ class ChatClient:
 
     def _measured_post(self, data, deadline, task):
         started, usage = monotonic(), None
+        use_cli = self.codex or (self.hybrid and task in {"challenge_findings", "synthesize_review", "editor_check"})
         try:
-            raw = self._post(data) if deadline is None else self._post(data, deadline=deadline)
+            if use_cli:
+                try:
+                    raw = codex_cli.complete(self.cli, data, self.cli_timeout, self.check_cancelled)
+                except codex_cli.CliError as exc:
+                    raise WorkflowError(str(exc)) from exc
+            else:
+                raw = self._post(data) if deadline is None else self._post(data, deadline=deadline)
             if len(raw) <= MAX_MODEL_RESPONSE_BYTES:
                 try:
                     envelope = json.loads(raw)
@@ -323,7 +355,7 @@ class ChatClient:
                     pass
             return raw
         finally:
-            self.usage.record(task, usage, monotonic() - started)
+            self.usage.record(task, usage, monotonic() - started, "codex" if use_cli else self.provider)
 
     def _post_completion(self, data: dict[str, Any], deadline: float | None, task="other") -> bytes:
         retries = 0
@@ -366,7 +398,7 @@ class ChatClient:
     def complete(self, payload: dict[str, Any], *, max_tokens: int = 2500, fast=False) -> dict[str, Any]:
         token_name = "max_completion_tokens" if self.provider == "openai" else "max_tokens"
         system_prompt = SYSTEM_PROMPT
-        if self.provider == "deepseek" and payload.get("task") in RESPONSE_EXAMPLES:
+        if self.provider in {"codex", "deepseek"} and payload.get("task") in RESPONSE_EXAMPLES:
             payload = {**payload, "output_example": RESPONSE_EXAMPLES[payload["task"]]}
             system_prompt += " The output_example illustrates JSON field structure. Fill it with task-specific results."
         data = {
@@ -842,6 +874,11 @@ def _review_block(
                        "and request keys in that language if it is neither Chinese nor English.",
     }
     payload["pass"] = focus
+    payload["instruction"] += review_evidence.RULES
+    if plan:
+        payload["instruction"] += " " + review_evidence.guidance(plan.get("article_type"))
+    if client.extended and getattr(client, "table_checks", None):
+        payload["printed_table_checks"] = client.table_checks
     if focus == "quantitative":
         leads = review_stages.quantitative_leads(block)
         if leads:
@@ -884,6 +921,13 @@ def _review_block(
     if plan and focus != "quantitative":
         payload["study"] = plan
         payload["instruction"] += " The study overview is provisional, never use it as source evidence."
+    if plan and plan.get("article_type") == "review" and focus in ("integrated", "methods", "results"):
+        payload["instruction"] += (
+            " Your primary duty for this narrative REVIEW: devote the first findings to synthesis across sections. "
+            "Compare inclusion boundaries in the introduction to examples, classify distinct mechanisms and roles, "
+            "test transferability of the strongest generalized claims, and weigh omitted trade-offs. Anchor each "
+            "to a specific passage and cite a contrasting page. Avoid routine local missing-data complaints. "
+            "Limit local reporting or phrasing findings to one.")
     image_pages = sorted({part["page"] for part in block} & client.review_images.keys())
     if image_pages:
         payload["image_pages"] = image_pages
@@ -993,7 +1037,7 @@ def _make_review(
             condensed.append(_text(reply["synopsis"])[:550])
         synopses = condensed
     check_progress("生成固定模板的审稿意见")
-    evidence = _review_evidence(issues, expanded=client.official_deepseek)
+    evidence = _review_evidence(issues, expanded=client.extended)
     payload = {
         "task": "synthesize_review", "language": language,
         "title": _text(metadata.get("title"))[:400], "synopses": synopses, "evidence": evidence,
@@ -1024,9 +1068,22 @@ def _make_review(
                        "Include a separate summary and optional decision_reason in the requested language "
                        "if it is neither Chinese nor English. Return a JSON object.",
     }
+    payload["instruction"] += review_evidence.RULES + (
+        " Include overview, an object with four keys contribution, design, inference, priorities. Each value "
+        "is an object {zh, en, pages}, a concise bilingual evaluation and relevant physical PDF page numbers. "
+        "Give a manuscript-wide assessment of originality, methodological rigor, strength and boundaries of "
+        "inference, then a concrete prioritized revision strategy. Use at most two sentences per dimension. "
+        "Synthesize relationships across sections, without copying individual findings. Do not rely on excluded "
+        "findings. Check denominators and population counts even in the summary. For the final list keep distinct "
+        "confirmed quantitative errors and threats to the central claim ahead of local wording. Merge related "
+        "findings about the same uncertainty. Never discard a validated cross-table error just to diversify topics.")
+    if client.extended:
+        payload["printed_table_checks"] = coverage.get("table_checks", [])
+        payload["figure_clues"] = coverage.get("figure_clues", [])
     roles, replies = roles or {}, replies or {}
     if plan:
         payload["study"] = plan
+        payload["instruction"] += " " + review_evidence.guidance(plan.get("article_type"))
         for entry in evidence:
             entry["verification_note"] = issues[entry["index"]].get("audit_basis", "")
         payload["instruction"] += (
@@ -1038,7 +1095,7 @@ def _make_review(
     single = coverage.get("review_blocks", 1) == 1
     if full_text and single:
         audit = full_text
-    elif full_text and client.official_deepseek:
+    elif full_text and client.extended:
         # A long appendix may require a second pass. Keep the main paper in the final audit if it fits.
         audit = {n: text for n, text in full_text.items() if roles.get(n) in {"main", "clean", "marked"}}
         if sum(len(text.encode()) + 64 for text in audit.values()) > 110_000:
@@ -1051,7 +1108,7 @@ def _make_review(
         payload["instruction"] += " Search source for counterevidence to every claim of missing information."
     if not single:
         payload["instruction"] += " Some sections are represented only by summaries. Exclude unsupported claims of absence."
-    if client.official_deepseek and full_text and (not single or not plan):
+    if client.extended and full_text and (not single or not plan):
         checks = review_context.cross_checks(evidence, full_text, replies, roles=roles,
                                              budget=9000 if single else 22000)
         if checks:
@@ -1071,7 +1128,7 @@ def _make_review(
         "Do not criticize missing methodological detail solely in the abstract. "
         "For a reassessment of a reported statistic, give the specific remaining issue instead of alleging its absence."
     )
-    if client.official_deepseek and evidence:
+    if client.extended and evidence:
         payload["instruction"] += (
             " Include final_comments, a JSON array of {index, page, quote, comment_zh, comment_en} for the selected "
             "indices only. Copy the exact index, page and quote of the corresponding evidence. Preserve its topic. "
@@ -1104,7 +1161,7 @@ def _make_review(
         )
     reply = _structured(client, payload, lambda data: bool(_paired_review_text(data, "summary", language, 750)["summary"])
                         and (not evidence or isinstance(data.get("recommended_indices"), list))
-                        and _text(data.get("recommendation")) in RECOMMENDATIONS, max_tokens=3500)
+                        and _text(data.get("recommendation")) in RECOMMENDATIONS, max_tokens=4800)
     contradicted = reply.get("contradicted_indices")
     rejected = {n for n in contradicted if type(n) is int} if isinstance(contradicted, list) else set()
     for entry in evidence:
@@ -1114,7 +1171,7 @@ def _make_review(
     coverage["contradicted_issues"] = sum(bool(issue.get("contradicted")) for issue in issues)
     recommended = _recommend_issues(issues, eligible, reply.get("recommended_indices"))
     comments = reply.get("final_comments")
-    if client.official_deepseek and isinstance(comments, list):
+    if client.extended and isinstance(comments, list):
         anchors = {item["index"]: item for item in evidence}
         for entry in comments[:10]:
             idx = entry.get("index") if isinstance(entry, dict) else None
@@ -1125,10 +1182,17 @@ def _make_review(
                 continue
             if _text(entry.get("comment_zh")) and _text(entry.get("comment_en")):
                 issues[idx].update(_paired_review_text(entry, "comment", language, 750))
+    review_evidence.hold_unsupported(recommended)
+    review_evidence.check_selected(recommended, coverage.get("table_checks", []))
+    for i in recommended:
+        if i.get("manual_check") or not i["recommended"]:
+            i.update(recommended=False)
+            i.pop("recommendation_rank", None)
+    recommended = [i for i in recommended if i["recommended"]]
     editor = None
     if coverage.get("review_depth") == "deep" and recommended:
         check_progress("独立核对主要意见与决定是否一致")
-        editor = review_stages.decision_check(client, _structured, recommended, plan, full_text, client.official_deepseek)
+        editor = review_stages.decision_check(client, _structured, recommended, plan, full_text, client.extended)
         for idx in editor["hold_indices"]:
             item = recommended[idx]
             item.update(recommended=False, editor_hold=True)
@@ -1136,6 +1200,8 @@ def _make_review(
         recommended = [item for item in recommended if item["recommended"]]
         coverage["editor_check"] = editor
     coverage["recommended_issues"] = len(recommended)
+    if plan:
+        coverage["audit_counts"] = dict(review_stages.Counter(i["audit_status"] for i in issues if i.get("audit_status")))
     reply = review_stages.guard_decision(reply, recommended, coverage, editor)
     review = {
         "template": template, "language": language,
@@ -1146,6 +1212,7 @@ def _make_review(
         "confidential_comments": _text(reply.get("confidential_comments"))[:3000],
         **_paired_review_text(reply, "decision_reason", language, 600),
         "recommendation": reply["recommendation"], "coverage": coverage,
+        "overview": review_evidence.overview(reply, plan, recommended, full_text or {}),
     }
     if comparison:
         review.update(_paired_review_text(reply, "revision_assessment", language, 1100))
@@ -1235,6 +1302,7 @@ def run_workflow(
     review_images: Mapping[int, bytes] | None = None, review_depth: str = "quick",
     image_renderer: Callable[[int], bytes] | None = None,
     usage: review_stages.Usage | None = None,
+    figure_reader=None,
 ) -> dict[str, Any]:
     """Run translation, review, or both. Progress callbacks may raise to cancel between requests."""
     if mode not in {"translate", "review", "full"}:
@@ -1251,6 +1319,7 @@ def run_workflow(
     config = validate_settings(settings)
     large_context = official_deepseek(config["provider"], config["base_url"]) and config["model"] in {
         "deepseek-flash", "deepseek-v4-pro"}
+    large_context = large_context or config["provider"] == "codex"
     budget = DEEPSEEK_REVIEW_BYTES if large_context else 9000
     review_source, roles, replies = {}, {}, {}
     extraction = dict(extraction or {})
@@ -1292,10 +1361,13 @@ def run_workflow(
             raise WorkflowError("没有可审读的正文。请检查附件链接、主稿和扫描页，或启用本地 OCR。")
     review_blocks = [review_context.with_roles(block, roles) for block in _review_blocks(review_source, budget)] \
         if review_source else []
+    client.table_checks = review_evidence.table_facts(review_source) if review_source else []
+    if client.table_checks:
+        extraction["table_checks"] = client.table_checks
     phases = ("integrated",)
     if review_depth == "deep":
         phases = ("methods", "quantitative", "results")
-    elif review_depth == "standard" and (extraction.get("math_pages") or any(
+    elif review_depth == "standard" and (extraction.get("math_pages") or client.table_checks or any(
             review_stages.table_pairs(block) or review_stages.quantitative_leads(block) for block in review_blocks)):
         phases = ("integrated", "quantitative")
     completed = int(plan is not None)
@@ -1316,10 +1388,13 @@ def run_workflow(
         "translated_pages": 0, "reviewed_pages": 0, "verified_issues": 0, "unverified_issues": 0,
     }
     coverage.update({key: value for key, value in (extraction or {}).items() if value})
+    coverage["review_engine"] = "hybrid" if client.hybrid else client.provider
     if review_images:
         client.review_images = {n: image for n, image in review_images.items() if review_source.get(n)}
         coverage["vision_pages"] = sorted(client.review_images)
     output: dict[str, Any] = {"coverage": coverage, "model": client.config["model"]}
+    if client.hybrid:
+        output["model"] += " + Codex CLI"
     if translation_sections:
         translated = defaultdict(list)
         for page, section in translation_sections:
@@ -1368,7 +1443,7 @@ def run_workflow(
                            f"通读稿件并核对方法与结果（{len(review_source)} 页）" if len(review_blocks) == 1
                            else f"审读稿件片段 {index}/{len(review_blocks)}（第 {pages_label} 页）")
             try:
-                if len(phases) > 1 and client.official_deepseek:
+                if len(phases) > 1 and client.extended:
                     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="review-reader") as pool:
                         results = list(pool.map(run_pass, phases))
                 else:
@@ -1385,20 +1460,27 @@ def run_workflow(
         coverage["corrected_pages"] = sum("reported_page" in issue for issue in issues)
         coverage["unverified_issues"] = len(issues) - coverage["verified_issues"]
         output["issues"] = issues
+        figure_pages = review_evidence.figure_pages(review_source, issues)
+        if figure_reader and figure_pages and review_depth != "quick":
+            check_progress("本地核读争议图表的标注与数值")
+            coverage["figure_clues"] = figure_reader(figure_pages)
+            coverage["figure_ocr_pages"] = [c["page"] for c in coverage["figure_clues"]]
         try:
             revision = _comparison_notes(client, comparison, review_language, check_progress)
             supplementary = _supporting_notes(client, supporting, review_language, check_progress)
             if plan:
-                evidence = _review_evidence(issues, expanded=client.official_deepseek)
+                evidence = _review_evidence(issues, expanded=client.extended)
                 review_stages.audit(client, _structured, issues, evidence, review_source, roles, replies, plan,
                                     coverage, review_depth, check_progress, supplementary, large_context)
                 completed += 1
+            review_evidence.hold_unsupported(issues)
             output["review"] = _make_review(client, synopses, issues, metadata or {}, review_language, template,
                                              coverage, check_progress, revision, supplementary,
                                              review_source, roles=roles, replies=replies, plan=plan)
         except WorkflowError as exc:
             raise WorkflowError(f"{stage}时失败。{exc}") from exc
         completed += 1
+    coverage.pop("figure_clues", None)
     coverage["api_usage"] = client.usage.summary()
     coverage["workflow_seconds"] = round(monotonic() - started, 2)
     check_progress("自动化任务已完成")
@@ -1540,6 +1622,16 @@ def render_review(
             parts.append(f"**{label(chinese_label, english_label)}** · {value}")
     parts.append(f"## {label('总体评价', 'Summary')}")
     parts.extend(_review_values(review, "summary", display_language))
+    if review.get("include_overview") and review.get("overview"):
+        parts.append(f"## {label('整体评审建议', 'Overall assessment')}")
+        titles = {"contribution":"Contribution", "design":"Design and evidence",
+                  "inference":"Scope of inference", "priorities":"Revision priorities"}
+        for item in review["overview"]:
+            parts.append("**" + label(item["title"], titles.get(item["key"], "Assessment")) + "**")
+            for language in (("zh","en") if bilingual else ("zh",) if chinese else ("en",)):
+                text = _markdown_text(item.get(language))
+                if text:
+                    parts.append(text)
     coverage = review.get("coverage")
     missing = coverage.get("missing_pages") if isinstance(coverage, dict) else []
     if missing:

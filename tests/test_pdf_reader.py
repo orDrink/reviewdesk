@@ -60,6 +60,10 @@ class PDFReaderTest(unittest.TestCase):
         with patch("reviewdesk.app.translation.translate_selection", return_value={"translation": "示例译文"}) as translate:
             self.assertEqual(self.client.post(endpoint, json={**request, "target": first}).status_code, 409)
             translate.assert_not_called()
+            # Fresh profiles use a remote model and require separate permission for selection.
+            self.assertEqual(self.client.post(endpoint, json={**request, "target": current}).status_code, 403)
+            translate.assert_not_called()
+            request["allow_remote"] = True
             self.assertEqual(self.client.post(endpoint, json={**request, "target": current}).status_code, 200)
             self.assertEqual(self.client.post(endpoint, json=request).status_code, 200)
             self.assertEqual(translate.call_count, 2)

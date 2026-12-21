@@ -137,6 +137,58 @@ def read_figures(numbers, render, profile, cancel):
     return result
 
 
+_MEASURE = re.compile(
+    r"(?<![\w.+−–-])([0-9]{1,8}(?:\.[0-9]{1,8})?)\s*"
+    r"(mV|V|T|°C|K|kPa|MPa|mA|A|MHz|kHz|Hz|nm|mm|μm|cm|mg|mL|μL)(?![a-zA-Z0-9/⁻−-])",
+    re.ASCII)
+_VALUE = re.compile(r"(?<![\w.−-])\d+(?:\.\d+)?(?!\w)", re.ASCII)
+
+
+def hold_inconsistent_wording(items, source):
+    """Flag unsupported bilingual measurements and claims of a swap with identical assignments."""
+    def numbers(text, opinion=False):
+        return {(Decimal(m[1]), m[2]) for m in _MEASURE.finditer(text.replace("µ", "μ"))
+                if not opinion or not re.search(r"(?:如|例如|比如|e\.g\.,?|such as)\s*$",
+                                                 text[max(0, m.start()-14):m.start()], re.I)}
+
+    observed = set()
+    for text in source.values():
+        observed.update(numbers(text))
+    for item in items:
+        if item.get("manual_check") or not item.get("recommended"):
+            continue
+        zh, en = item.get("comment_zh", ""), item.get("comment_en", "")
+        a, b = numbers(zh, True), numbers(en, True)
+        common = {unit for _, unit in a} & {unit for _, unit in b}
+        missing = sorted((n, unit) for n, unit in (a ^ b) - observed if unit in common and
+                         not any(u == unit and val.quantize(n) == n for val, u in a & b))
+        if missing and not re.search(r"估算|换算|复算|推算|recomput|calculat|estimat", zh + en, re.I):
+            n, unit = missing[0]
+            item.update(manual_check=f"中英文数值不一致，正文未匹配到 {n} {unit}，请核对两种表述。",
+                        audit_status="uncertain")
+            continue
+        if not re.search(r"inconsisten|revers|swapp|interchang|mismatch", en, re.I):
+            continue
+        sides = re.split(r"\b(?:whereas|while|but)\b", en, maxsplit=1, flags=re.I)
+        if len(sides) != 2:
+            continue
+        def assignments(side):
+            # Both values must recur with the same explicit descriptive labels, in either order.
+            found = set()
+            matches = list(_VALUE.finditer(side))
+            for j, m in enumerate(matches):
+                gap = side[m.end():matches[j+1].start() if j+1 < len(matches) else len(side)]
+                label = re.search(r"\b(?:as|to|for)\s+(?:the\s+)?([a-z]{3,})[- ]([a-z]{3,})\b",
+                                  gap[:68], re.I)
+                if label:
+                    found.add((Decimal(m.group()), label[1].lower(), label[2].lower()))
+            return found
+        same = assignments(sides[0]) & assignments(sides[1])
+        if len({x[0] for x in same}) >= 2 and len({x[1:] for x in same}) >= 2:
+            item.update(manual_check="意见声称对应关系有冲突，但两边列出的数值与标签相同。请对照原图和方法。",
+                        audit_status="uncertain")
+
+
 def hold_unsupported(items):
     for i in items:
         if not i.get("verified") or i.get("contradicted") or i.get("audit_status") in {"duplicate","refuted"}:

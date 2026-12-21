@@ -35,7 +35,12 @@ class StructuredTests(TestCase):
             elif task == "review_block":
                 a = dict(synopsis="Comparison", issues=[dict(page=1, quote=QUOTE, comment_en="Concern.",
                          comment_zh="证据问题", severity="major", kind="core")])
+            elif task == "check_experiments":
+                a = dict(rows=[dict(index=0, slot=0, sample_zh="同一样本", observed_zh="重复测量",
+                              condition="three independent replicates", hypothesis_zh="校准可靠",
+                              relation="limited",limit_zh="需检验重复性")])
             elif task == "challenge_findings":
+                self.assertEqual(payload["findings"][0]["experiment"]["condition"], "three independent replicates")
                 a = dict(checks=[dict(index=0, verdict="keep", basis_zh="依据")])
             elif task == "editor_check":
                 self.assertNotIn("recommendation", payload)
@@ -58,17 +63,18 @@ class StructuredTests(TestCase):
         self.assertEqual(cov["api_usage"]["total"], 24 * len(calls))
         self.assertEqual(cov["api_usage"]["cached"], 7 * len(calls))
         self.assertEqual(cov["api_usage"]["requests"], len(calls))
-        self.assertEqual(images, ["integrated" if depth == "quick" else "quantitative"])
+        self.assertEqual(images, ["quantitative" if depth == "deep" else "integrated"])
         self.assertNotIn("PRIVATE_HISTORY", json.dumps(output))
         return output, calls
 
     def test_modes_and_usage(self):
-        for depth, count in [("quick", 2), ("standard", 5), ("deep", 7)]:
+        for depth, count in [("quick", 2), ("standard", 7), ("deep", 10)]:
             with self.subTest(depth=depth):
                 output, calls = self.review(depth)
                 self.assertEqual(len(calls), count)
                 self.assertEqual(output["coverage"]["recommended_issues"], 1)
                 if depth != "quick":
+                    self.assertIn("science", output["coverage"]["review_passes"])
                     self.assertEqual(output["coverage"]["study_map"]["priority_pages"], [2])
                     self.assertEqual(output["coverage"]["audit_counts"], dict(keep=1))
 

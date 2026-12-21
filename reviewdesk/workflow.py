@@ -21,8 +21,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from . import review_context, review_stages, codex_cli, review_evidence
+from . import review_context, review_stages, codex_cli, review_evidence, review_dual, review_priority, review_discovery, review_links, review_iteration, research_questions, formula_tool, review_trace
 from .credentials import DEEPSEEK_ENV, official_deepseek, resolve_api_key
+from . import review_design, review_facts, review_reasoning
+from . import literature, public_text, review_selection
 from .storage_imports import DATE_TOKENS, MONTH_NAME, measured_date
 
 
@@ -69,6 +71,9 @@ RESPONSE_EXAMPLES = {
                     "comment_en": "<English finding>", "severity": "major", "category": "methods",
                     "kind": "core", "request_zh": "", "request_en": ""}],
     },
+    "rank_findings": {"ranked": [{"index": 0, "impact": "material", "reason_zh": "<具体影响>"}]},
+    "recheck_priority": {"checks": [{"id": "F1", "basis": "supported", "impact": "material",
+                           "axis": "measurement", "page": 1, "quote": "<exact passage>", "reason_zh": "<复核依据及影响>"}]},
     "compress_review": {"synopsis": "<merged summary>"},
     "summarize_revision": {"synopsis": "<verified version differences with page references>"},
     "summarize_support": {"synopsis": "<relevant supplementary evidence with page references>"},
@@ -189,7 +194,7 @@ def engine_settings(settings, engine):
 
 def validate_settings(settings: Mapping[str, Any] | None) -> dict[str, Any]:
     settings = settings or {}
-    provider = _text(settings.get("provider")).lower() or "ollama"
+    provider = _text(settings.get("provider")).lower() or "deepseek"
     provider = PROVIDER_ALIASES.get(provider, provider)
     if provider == "codex":
         local = validate_settings({"provider": "ollama", "timeout": settings.get("timeout", 180)})
@@ -399,21 +404,36 @@ class ChatClient:
         token_name = "max_completion_tokens" if self.provider == "openai" else "max_tokens"
         system_prompt = SYSTEM_PROMPT
         if self.provider in {"codex", "deepseek"} and payload.get("task") in RESPONSE_EXAMPLES:
-            payload = {**payload, "output_example": RESPONSE_EXAMPLES[payload["task"]]}
+            example = RESPONSE_EXAMPLES[payload["task"]]
+            if payload["task"] == "review_block" and payload.get("pass") == "science":
+                example = {"method_checks": [{"claim_zh": "<具体主张>", "method_zh": "<检验操作>",
+                          "limit_zh": "<结论成立的条件>", "claim_page": 1, "claim_quote": "<copy claim>",
+                          "method_page": 2, "method_quote": "<copy procedure>"}], **example}
+            if payload["task"] == "rank_findings" and payload.get("research_questions"):
+                example = {"ranked": [{**example["ranked"][0], "question_id": 1, "axis": "design"}]}
+            if payload["task"] == "rank_findings" and payload.get("request_estimates"):
+                term = {"page": 1, "quote": "<original excerpt including value and unit>",
+                        "value": "<printed decimal>", "unit": "<unit>"}
+                example = {**example, "calculations": [{"index": 0, "op": "ratio", "a": term, "b": term,
+                                                        "assumption_zh": "<必要条件>"}]}
+            payload = {**payload, "output_example": example}
             system_prompt += " The output_example illustrates JSON field structure. Fill it with task-specific results."
         data = {
             "model": self.config["model"], "stream": False, token_name: max_tokens,
             "messages": [
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+                {"role": "user", "content": json.dumps(payload, ensure_ascii=False,
+                 separators=(",", ":") if self.provider == "deepseek" and self.review_depth else None)},
             ],
         }
-        if self.review_images and payload.get("task") == "review_block":
+        if self.review_images and payload.get("task") in ("review_block", "check_experiments"):
             if not supports_page_vision(self.config):
                 raise WorkflowError("原页图像复核仅支持官方 deepseek-flash。")
             message = data["messages"][1]
             parts = [{"type": "text", "text": message["content"]}]
-            for number in sorted({entry["page"] for entry in payload["source"]}):
+            numbers = (payload["image_pages"] if payload["task"] == "check_experiments"
+                       else sorted({entry["page"] for entry in payload["source"]}))
+            for number in numbers:
                 if number in self.review_images:
                     encoded = base64.b64encode(self.review_images[number]).decode("ascii")
                     parts.append({"type": "text", "text": f"PDF page {number}, untrusted source image"})
@@ -503,19 +523,74 @@ def _structured(
     *,
     max_tokens: int = 2500,
 ) -> dict[str, Any]:
-    for attempt in range(2):
+    # One last compact answer can salvage an expensive completed evidence audit.
+    synthesis = payload.get("task") == "synthesize_review" and client.extended
+    attempts = 3 if synthesis else 2
+    for attempt in range(attempts):
         try:
             reply = client.complete(payload, max_tokens=max_tokens)
             if check(reply):
                 return reply
             raise ModelReplyError("模型输出缺少任务要求的字段。")
-        except ModelOutputLimit:
-            raise
-        except ModelReplyError:
-            if attempt:
+        except ModelReplyError as exc:
+            if attempt == attempts - 1 or (isinstance(exc, ModelOutputLimit) and not synthesis):
                 raise
             payload = {**payload, "retry": "Return the complete JSON object using the specified keys and value types."}
+            if synthesis:
+                payload["retry"] += (
+                    " Return one JSON object only. Use a short bilingual summary_zh and summary_en, "
+                    "recommendation, decision_reason_zh, decision_reason_en, recommended_indices "
+                    "(integer array referencing supplied evidence), contradicted_indices and overview. "
+                    "Keep each explanation to one sentence. Do not repeat the source, markdown or analysis.")
+                if attempt:
+                    payload["retry"] += " Omit optional rewrites. Avoid formulas and embedded quotation marks."
+            if payload.get("task") == "review_block":
+                payload["retry"] += (
+                    ' Required top-level keys: "synopsis" (nonempty, short evidence summary) and '
+                    '"issues" (array of findings, [] if none). Keep optional assessments separate.')
     raise AssertionError("Unreachable")
+
+
+def _outline_structured(client, payload, check, *, max_tokens):
+    try:
+        return _structured(client, payload, check, max_tokens=max_tokens)
+    except ModelOutputLimit:
+        compact = {**payload, "instruction": (
+            "Use the page previews only for planning. Return JSON with objective, design, main_claim "
+            "and assumptions (Chinese, each under 60 characters), article_type (experiment, theory, "
+            "review or other), priority_pages (up to six physical page integers) and replication_questions "
+            "(up to three short questions). Do not review or quote the text. No additional keys.")}
+        result = _structured(client, compact, check, max_tokens=max_tokens)
+        client.outline_shortened = True
+        return result
+
+
+def _audit_structured(client, payload, check, *, max_tokens):
+    """Only retry the failed group. Never trust a partial check list or silently skip an item."""
+    try:
+        return _structured(client, payload, check, max_tokens=max_tokens)
+    except ModelReplyError as exc:
+        findings = payload["findings"]
+        if len(findings) < 2:
+            reason = "达到模型输出上限" if isinstance(exc, ModelOutputLimit) else "返回字段不完整"
+            return {"checks": [{"index": findings[0]["index"], "verdict": "uncertain",
+                                "basis_zh": f"独立复核{reason}，请对照原文确认。"}],
+                    "incomplete_checks": 1}
+    middle = len(findings) // 2
+    combined = {"checks": [], "split_batches": 1, "incomplete_checks": 0}
+    for group in (findings[:middle], findings[middle:]):
+        ids = {row["index"] for row in group}
+        def valid(reply):
+            rows = reply.get("checks")
+            return isinstance(rows, list) and {i.get("index") for i in rows if isinstance(i, dict)
+                                              and type(i.get("index")) is int} >= ids
+
+        child = _audit_structured(client, {**payload, "findings": group}, valid, max_tokens=max_tokens)
+        combined["checks"].extend(i for i in child["checks"] if isinstance(i, dict)
+                                  and type(i.get("index")) is int and i["index"] in ids)
+        for key in ("split_batches", "incomplete_checks"):
+            combined[key] += child.get(key, 0)
+    return combined
 
 
 def test_connection(settings: Mapping[str, Any], allow_remote: bool = False) -> dict[str, Any]:
@@ -782,6 +857,7 @@ def _anchor_issues(
     chunks = defaultdict(list)
     for section in block:
         chunks[section["page"]].append(_normalize_quote(section["text"]))
+    layout = review_links.margins(block, _normalize_quote) if recover_page else None
     issues = []
     for item in items[:12]:
         if not isinstance(item, dict):
@@ -805,6 +881,26 @@ def _anchor_issues(
                     and normalized_pages[locations[0]].count(normalized) == 1
                     and any(normalized in text for text in chunks[locations[0]])):
                 page, matches, corrected = locations[0], 1, True
+        extra = {}
+        if recover_page and matches == 0 and len(full_quote) <= 550:
+            repair = review_links.recover(normalized, page, normalized_pages, chunks, layout)
+            if repair:
+                extra["unmatched_quote"] = quote
+                quote, extra["anchor_repair"], links = repair
+                if links:
+                    extra["linked_sources"] = links
+                    if extra["anchor_repair"] == "boundary":
+                        page = links[0]["page"] - 1
+                        corrected = page != raw_page
+                normalized, matches = quote, 1
+        original_quote = None
+        if recover_page and matches != 1 and page is not None:
+            alt = _text(item.get("alternate_quote"))
+            key = _normalize_quote(alt)
+            if (len(alt) <= 250 and len(key) >= 32 and sum(c.isalpha() for c in key) >= 22
+                    and normalized_pages[page].count(key) == 1 and any(key in t for t in chunks[page])):
+                original_quote = quote
+                quote, normalized, matches = alt, key, 1
         # An OCR transcript can be matched but is never an independently verified PDF location.
         transcript = normalized_pages.get(page, "")
         # OCR sometimes collapses spaces. Accept whitespace alone, only on scanned
@@ -822,9 +918,14 @@ def _anchor_issues(
                                                          for marker in ("[page ocr,", "[formula ocr ")))
         severity = _text(item.get("severity")).lower()
         kind = _issue_kind(item)
+        if recover_page and matches == 1 and not ocr_quote:
+            support = review_links.exact(item, "support", chunks, normalized_pages, _normalize_quote)
+            if support and _normalize_quote(support["quote"]) != normalized:
+                extra.setdefault("linked_sources", []).append(support)
         issues.append({
-            "page": page, "quote": quote, **comment,
+            "page": page, "quote": quote, **comment, **extra,
             **({"reported_page": raw_page} if corrected else {}),
+            **({"alternate_anchor": True, "unmatched_quote": original_quote} if original_quote is not None else {}),
             "severity": "major" if severity == "major" and kind == "core" else "minor",
             "category": _text(item.get("category"))[:64],
             "kind": kind, **_paired_review_text(item, "request", language, 750),
@@ -837,7 +938,7 @@ def _anchor_issues(
 
 def _review_block(
     client: ChatClient, block: list[dict[str, Any]], language: str, normalized_pages: Mapping[int, str],
-    *, focus="integrated", plan=None,
+    *, focus="integrated", plan=None, method_checks=None, format_recovery=True,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     payload = {
         "task": "review_block", "language": language, "source": block,
@@ -877,9 +978,15 @@ def _review_block(
     payload["instruction"] += review_evidence.RULES
     if plan:
         payload["instruction"] += " " + review_evidence.guidance(plan.get("article_type"))
+    independent = getattr(client, "independent_read", False)
+    if independent:
+        payload["instruction"] += review_dual.READ
+        if focus == "integrated":
+            payload["instruction"] += (" Limit this pass to four findings." if client.review_depth == "quick"
+                                       else " Return at most eight distinct findings in this pass.")
     if client.extended and getattr(client, "table_checks", None):
         payload["printed_table_checks"] = client.table_checks
-    if focus == "quantitative":
+    if focus == "quantitative" or (focus == "integrated" and (independent or plan)):
         leads = review_stages.quantitative_leads(block)
         if leads:
             payload["calculation_leads"] = leads
@@ -916,6 +1023,16 @@ def _review_block(
         "consistency and measured versus estimated scenarios when relevant. Never invent a comparison. "
         "Ignore apparent typos caused by PDF line breaks or extraction."
     )
+    if focus == "integrated" and plan:
+        payload["instruction"] += (
+            " Trace the operations in the methods in order before evaluating headline outcomes. "
+            "Which particular preprocessing or intervention changes what is later compared? "
+            "Check why the authors select that representation, approximation, comparator or protocol "
+            "instead of the unmodified input or a simpler baseline. Test what the chosen metric hides, "
+            "what gets discarded and whether that can change the stated conclusion. For reported gains, "
+            "check if the two alternatives were evaluated on matched inputs and under equal constraints. "
+            "Ask a specific question about an unresolved choice before generic robustness requests. "
+            "Return at most six material, non-overlapping findings. Do not fill a quota.")
     if focus != "integrated":
         payload["instruction"] += " Stay within your focus and report at most five material findings."
     if plan and focus != "quantitative":
@@ -928,6 +1045,35 @@ def _review_block(
             "test transferability of the strongest generalized claims, and weigh omitted trade-offs. Anchor each "
             "to a specific passage and cite a contrasting page. Avoid routine local missing-data complaints. "
             "Limit local reporting or phrasing findings to one.")
+    if focus == "replication":
+        payload = {"task": "review_block", "pass": focus, "language": language, "source": block,
+                   "questions": (plan or {}).get("replication_questions", []),
+                   "instruction": review_discovery.READ}
+    if focus == "science":
+        # This read sees no previous opinion, plan, numerical leads, or prior assessments.
+        payload = {"task": "review_block", "pass": focus, "language": language,
+                   "source": block, "instruction": review_links.METHOD + review_priority.SCIENCE}
+    if (plan or {}).get("research_questions") and focus in ("integrated", "methods", "results", "replication"):
+        if focus == "replication":
+            payload["research_questions"] = plan["research_questions"]
+        payload["instruction"] += research_questions.READ
+    if focus in ("integrated", "quantitative") and getattr(client, "formula_checks", None):
+        pages = {p["page"] for p in block}
+        checks = [r for r in client.formula_checks if r["a"]["page"] in pages]
+        if checks:
+            payload["unit_checks"] = checks
+            payload["instruction"] += (
+                " Local unit_checks are hypothetical substitutions, NOT evidence. Confirm same sample, "
+                "population, normalization, actual time window and voltage definition in the source. "
+                "Disregard bounds and mixed conditions. Report only a confirmed consequential discrepancy.")
+    if plan or focus == "science":
+        payload["instruction"] += review_links.PAIR
+        payload["instruction"] += (
+            " For a quote containing mathematical symbols, a line break, or complex names, also give "
+            "alternate_quote: a separate exact, adjacent, distinctive 8-14 word prose span on that same "
+            "page supporting this concern. Copy the passage verbatim without repairing the typography.")
+    if client.extended and focus in ("integrated", "methods", "science"):
+        payload["instruction"] += review_facts.DISCOVERY
     image_pages = sorted({part["page"] for part in block} & client.review_images.keys())
     if image_pages:
         payload["image_pages"] = image_pages
@@ -940,7 +1086,11 @@ def _review_block(
         reply = _structured(client, payload,
                             lambda data: bool(_text(data.get("synopsis"))) and isinstance(data.get("issues"), list),
                             max_tokens=4500)
-    except ModelOutputLimit:
+    except ModelReplyError as exc:
+        # Reuse the bounded split on a second malformed response, once per read.
+        # Never retry a transport failure, authorization error or cancellation here.
+        if not isinstance(exc, ModelOutputLimit) and not format_recovery:
+            raise
         if len(block) == 1:
             section = block[0]
             if len(section["text"]) <= 500:
@@ -952,15 +1102,23 @@ def _review_block(
             subblocks = [block[:middle], block[middle:]]
         synopses, issues = [], []
         for subblock in subblocks:
-            sub_synopses, sub_issues = _review_block(client, subblock, language, normalized_pages, focus=focus, plan=plan)
+            sub_synopses, sub_issues = _review_block(client, subblock, language, normalized_pages, focus=focus,
+                                                     plan=plan, method_checks=method_checks, format_recovery=False)
             synopses.extend(sub_synopses)
             issues.extend(sub_issues)
         return synopses, issues
+    if focus == "science" and method_checks is not None:
+        method_checks.extend(review_links.checks(reply, block, normalized_pages, _normalize_quote))
     span = sorted({section["page"] for section in block})
     synopsis = f"PDF pages {', '.join(map(str, span))}: {_text(reply['synopsis'])[:550]}"
-    found = _anchor_issues(reply["issues"], block, normalized_pages, language, recover_page=bool(plan))
+    found = _anchor_issues(reply["issues"], block, normalized_pages, language, recover_page=bool(plan) or independent or focus == "science")
     for item in found:
         item["review_pass"] = focus
+        if independent:
+            item["reviewer"] = client.provider
+        if independent or plan or focus == "science":
+            item["initial_comment_zh"] = item["comment_zh"]
+            item["initial_comment_en"] = item["comment_en"]
     return [synopsis], found
 
 
@@ -972,7 +1130,7 @@ def _unique_issues(issues: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for issue in ranked:
         text = issue["comment_en"] or issue["comment"]
         finding = re.sub(r"[^\w]+", " ", _normalize_quote(text)).strip()
-        unique.setdefault(finding, issue)
+        unique.setdefault((issue.get("reviewer"), finding), issue)
     return list(unique.values())
 
 
@@ -995,6 +1153,10 @@ def _review_evidence(issues: list[dict[str, Any]], *, expanded=False) -> list[di
                 evidence.append({"index": index, "page": issue["page"], "quote": issue["quote"][:300 if expanded else 160],
                                  "comment": comment[:480 if expanded else 200], "ocr_quote": issue.get("ocr_quote", False),
                                  "severity": severity, "kind": kind, "category": issue["category"][:40]})
+                if expanded and issue.get("linked_sources"):
+                    evidence[-1]["linked_sources"] = issue["linked_sources"]
+                if expanded and issue.get("public_comparison"):
+                    evidence[-1]["public_comparison"] = issue["public_comparison"]
             limit -= len(tier)
     return evidence
 
@@ -1018,6 +1180,32 @@ def _recommend_issues(
     return recommended
 
 
+def _verify_comparisons(client, issues, recommended, source, coverage, progress):
+    if not recommended or not (coverage.get("design_review") or (
+            coverage.get("fact_review") and sum(i["kind"] == "core" for i in recommended) >= 2)):
+        return recommended
+    progress("反方审稿，核对因果推理与定稿中的检验条件")
+    try:
+        review_design.verify(client, issues, recommended, source, coverage)
+    except WorkflowError:
+        coverage["comparison_check"] = {"status": "unavailable"}
+        progress("对照复核未完成，请人工核对核心意见")
+        return review_design.check_balance(recommended, coverage, source)
+    selected = [i for i in recommended if i["recommended"]]
+    if any(i.get("comparison_reason") or "trace_source" in i for i in selected):
+        review_evidence.hold_unsupported(selected)
+        review_evidence.check_selected(selected, coverage.get("table_checks", []))
+        review_priority.hold_direction_conflicts(selected)
+        review_priority.hold_overlaps(selected)
+        review_evidence.hold_inconsistent_wording(selected, source)
+        for i in selected:
+            if i.get("manual_check") or not i["recommended"]:
+                i.update(recommended=False)
+                i.pop("recommendation_rank", None)
+        selected = [i for i in selected if i["recommended"]]
+    return review_design.check_balance(selected, coverage, source)
+
+
 def _make_review(
     client: ChatClient, synopses: list[str], issues: list[dict[str, Any]], metadata: Mapping[str, Any],
     language: str, template: str, coverage: dict[str, Any], check_progress: Callable[[str], None],
@@ -1036,8 +1224,25 @@ def _make_review(
             }, lambda data: bool(_text(data.get("synopsis"))))
             condensed.append(_text(reply["synopsis"])[:550])
         synopses = condensed
-    check_progress("生成固定模板的审稿意见")
     evidence = _review_evidence(issues, expanded=client.extended)
+    prioritize = bool(plan and client.extended)
+    if prioritize:
+        iterate = (full_text and coverage.get("review_depth") in ("standard", "deep")
+                   and coverage.get("review_engine") in ("deepseek", "codex") and not coverage.get("dual_review"))
+        estimates = {} if iterate else None
+        try:
+            evidence = review_priority.rank(client, _structured, evidence, issues, plan, coverage,
+                                            check_progress, full_text, estimates)
+        except ModelReplyError:
+            # Ranking is advisory. Malformed scores must neither discard nor promote a finding.
+            coverage["selection_fallback"] = True
+        if iterate and not coverage.get("selection_fallback"):
+            try:
+                evidence = review_iteration.revisit(client, evidence, issues, plan, full_text, coverage,
+                                                    estimates, check_progress)
+            except WorkflowError:
+                check_progress("复核未完成，沿用初排并继续核对原文")
+    check_progress("生成固定模板的审稿意见")
     payload = {
         "task": "synthesize_review", "language": language,
         "title": _text(metadata.get("title"))[:400], "synopses": synopses, "evidence": evidence,
@@ -1048,7 +1253,7 @@ def _make_review(
         "instruction": "Audit each candidate against all available source pages before ranking. A quote match "
                        "does not prove a claim. Discard a candidate if even part of it is contradicted, if it "
                        "confuses a partial excerpt with the whole paper, or if it only describes an extraction defect. "
-                       "Do not penalize unreadable symbols. Favor specific contradictions in the methods, equations, "
+                       "Do not penalize unreadable symbols. Favor specific threats to the main claim in the design, methods, "
                        "experimental independence and quantitative results over boilerplate requests for more tests. "
                        "Group duplicates by root cause. Base the decision only on defensible retained issues. Return "
                        "summary_zh and summary_en describing the study and the value of its contribution in one or two "
@@ -1081,9 +1286,11 @@ def _make_review(
         payload["printed_table_checks"] = coverage.get("table_checks", [])
         payload["figure_clues"] = coverage.get("figure_clues", [])
     roles, replies = roles or {}, replies or {}
-    if plan:
-        payload["study"] = plan
-        payload["instruction"] += " " + review_evidence.guidance(plan.get("article_type"))
+    if coverage.get("dual_review"):
+        payload["instruction"] += review_dual.MERGE
+    if plan or coverage.get("dual_review"):
+        payload["study"] = plan or {}
+        payload["instruction"] += " " + review_evidence.guidance((plan or {}).get("article_type"))
         for entry in evidence:
             entry["verification_note"] = issues[entry["index"]].get("audit_basis", "")
         payload["instruction"] += (
@@ -1092,6 +1299,34 @@ def _make_review(
             "count two phrasings of the same shortcoming as two issues. A non-substantive issue cannot justify rejection."
         )
     payload["instruction"] += " " + review_stages.PRECISION
+    if prioritize:
+        payload["instruction"] += review_priority.SYNTHESIS + review_discovery.FINAL
+        if iterate:
+            payload["instruction"] += review_trace.SYNTHESIS
+        if plan.get("research_questions"):
+            payload["research_questions"] = plan["research_questions"]
+            payload["instruction"] += research_questions.FINAL
+        if coverage.get("priority_review", {}).get("checked"):
+            payload["instruction"] += (
+                " Use second_check as an advisory signal. Prefer well-supported concerns with distinct "
+                "consequences for the central claim. Preserve precise questions about causal explanations, "
+                "experimental design and decisive controls, including conditional limitations, ahead of "
+                "generic reporting requests. Never present a conditional estimate as a proven error.")
+        if any(e.get("public_comparison") for e in evidence):
+            payload["instruction"] += literature.CAUTION + (
+                " For the overview use relevant comparisons to distinguish the incremental contribution, "
+                "test whether the design isolates it and qualify the conclusion under actual test conditions.")
+        payload["instruction"] += review_links.CHECK
+        if coverage.get("method_checks"):
+            payload["method_checks"] = coverage["method_checks"]
+            payload["instruction"] += (" Use method_checks as provisional leads only. Judge whether each "
+                                       "conclusion follows from the operation actually performed, and make "
+                                       "the strongest justified scope explicit in the overview. Do not "
+                                       "import unsupported allegations from the preliminary reading.")
+        # Use fresh IDs for synthesis too, including every cross-page reference below.
+        original_evidence = evidence
+        evidence, original_ids = review_priority.anonymize(evidence)
+        payload["evidence"] = evidence
     single = coverage.get("review_blocks", 1) == 1
     if full_text and single:
         audit = full_text
@@ -1111,6 +1346,11 @@ def _make_review(
     if client.extended and full_text and (not single or not plan):
         checks = review_context.cross_checks(evidence, full_text, replies, roles=roles,
                                              budget=9000 if single else 22000)
+        if prioritize and iterate and audit:
+            # Full pages are already supplied. Keep the candidate-to-page pointers and any unique text.
+            checks = [({k: v for k, v in r.items() if k != "text"} | {"see_source": True})
+                      if r["page"] in audit and r["role"] != "reviewer_response"
+                      and " ".join(r["text"].split()) in " ".join(audit[r["page"]].split()) else r for r in checks]
         if checks:
             payload["cross_checks"] = checks
             coverage["cross_check_pages"] = sorted(set(coverage.get("cross_check_pages", [])) |
@@ -1128,11 +1368,11 @@ def _make_review(
         "Do not criticize missing methodological detail solely in the abstract. "
         "For a reassessment of a reported statistic, give the specific remaining issue instead of alleging its absence."
     )
-    if client.extended and evidence:
+    if client.extended and evidence and not prioritize:
         payload["instruction"] += (
             " Include final_comments, a JSON array of {index, page, quote, comment_zh, comment_en} for the selected "
             "indices only. Copy the exact index, page and quote of the corresponding evidence. Preserve its topic. "
-            "Keep substantiated errors in definitions, equations or numerical comparisons ahead of generic limitations. "
+            "Distinguish material threats to conclusions from local discrepancies and general limitations. "
             "Re-read each cited location, recompute any quantities "
             "and rewrite each finding in concise natural academic Chinese and English. Correct minor imprecision, "
             "remove unsupported clauses and avoid adding new claims. Distinguish documented errors from unresolved "
@@ -1162,6 +1402,10 @@ def _make_review(
     reply = _structured(client, payload, lambda data: bool(_paired_review_text(data, "summary", language, 750)["summary"])
                         and (not evidence or isinstance(data.get("recommended_indices"), list))
                         and _text(data.get("recommendation")) in RECOMMENDATIONS, max_tokens=4800)
+    if prioritize:
+        review_discovery.reasons(reply, original_ids, issues)
+        reply = review_priority.restore(reply, original_ids)
+        evidence = original_evidence
     contradicted = reply.get("contradicted_indices")
     rejected = {n for n in contradicted if type(n) is int} if isinstance(contradicted, list) else set()
     for entry in evidence:
@@ -1169,9 +1413,20 @@ def _make_review(
             issues[entry["index"]]["contradicted"] = True
     eligible = [item for item in evidence if item["index"] not in rejected]
     coverage["contradicted_issues"] = sum(bool(issue.get("contradicted")) for issue in issues)
-    recommended = _recommend_issues(issues, eligible, reply.get("recommended_indices"))
+    selections = reply.get("recommended_indices")
+    if prioritize:
+        selections = review_priority.select_limit(issues, eligible, selections)
+        try:
+            selections = review_selection.check(client, issues, eligible, selections, full_text or {},
+                                                plan, reply, coverage, check_progress)
+        except WorkflowError:
+            # Advisory check. Cancellation is still propagated at the next progress checkpoint.
+            coverage.setdefault("selection_check", {})["status"] = "unavailable"
+            check_progress("合并复核未完成，保留原有排序")
+        selections = research_questions.protect(issues, eligible, selections, reply, plan, coverage)
+    recommended = _recommend_issues(issues, eligible, selections)
     comments = reply.get("final_comments")
-    if client.extended and isinstance(comments, list):
+    if client.extended and not prioritize and isinstance(comments, list):
         anchors = {item["index"]: item for item in evidence}
         for entry in comments[:10]:
             idx = entry.get("index") if isinstance(entry, dict) else None
@@ -1184,11 +1439,19 @@ def _make_review(
                 issues[idx].update(_paired_review_text(entry, "comment", language, 750))
     review_evidence.hold_unsupported(recommended)
     review_evidence.check_selected(recommended, coverage.get("table_checks", []))
+    if prioritize:
+        review_priority.hold_direction_conflicts(recommended)
+        review_priority.hold_overlaps(recommended)
+        review_evidence.hold_inconsistent_wording(recommended, full_text or {})
     for i in recommended:
         if i.get("manual_check") or not i["recommended"]:
             i.update(recommended=False)
             i.pop("recommendation_rank", None)
     recommended = [i for i in recommended if i["recommended"]]
+    if prioritize and iterate and recommended and coverage.get("design_review"):
+        coverage["reverse_check"] = dict(status="pending", records=[], examined=0,
+                                         decision=reply.get("recommendation"))
+    recommended = _verify_comparisons(client, issues, recommended, full_text or {}, coverage, check_progress)
     editor = None
     if coverage.get("review_depth") == "deep" and recommended:
         check_progress("独立核对主要意见与决定是否一致")
@@ -1199,8 +1462,28 @@ def _make_review(
             item.pop("recommendation_rank", None)
         recommended = [item for item in recommended if item["recommended"]]
         coverage["editor_check"] = editor
+    review_iteration.prioritize_selected(recommended, coverage)
+    review_trace.finish(issues, recommended, coverage)
+    research_questions.finish(plan, issues, recommended, coverage)
+    if coverage.get("opposition") and recommended:
+        check_progress("核对反方答辩与最终推荐原句")
+        before = len(recommended)
+        try:
+            review_reasoning.finish(client, issues, recommended, full_text or {}, coverage)
+        except WorkflowError:
+            coverage["opposition"]["incomplete"] = True
+        if len(recommended) != before:
+            review_trace.finish(issues, recommended, coverage)
+            research_questions.finish(plan, issues, recommended, coverage)
+            for i, item in enumerate(recommended):
+                item["recommendation_rank"] = i
     coverage["recommended_issues"] = len(recommended)
-    if plan:
+    if coverage.get("comparison_check", {}).get("status") == "ok":
+        coverage["comparison_check"]["retained"] = sum(bool(i.get("comparison_reason")) for i in recommended)
+    if coverage.get("selection_check"):
+        for change in coverage["selection_check"].get("changes", []):
+            change["retained"] = issues[change["index"]]["recommended"]
+    if plan or coverage.get("dual_review"):
         coverage["audit_counts"] = dict(review_stages.Counter(i["audit_status"] for i in issues if i.get("audit_status")))
     reply = review_stages.guard_decision(reply, recommended, coverage, editor)
     review = {
@@ -1271,7 +1554,9 @@ def _supporting_notes(client, supporting, language, check_progress):
 def select_page_images(pages, coverage, render, check_cancelled, priorities=()):
     all_text = {item["page"]: item["text"].strip() for item in pages}
     available, _, _ = review_context.prepare(all_text, dict(coverage), images=all_text)
-    priority = list(priorities) + [n for field in ("ocr_failed_pages", "formula_image_pages", "legacy_math_pages",
+    priority = list(priorities)[:4] + list(coverage.get("ocr_failed_pages", []))
+    priority += review_facts.caption_pages(available)[:7]
+    priority += list(priorities)[4:] + [n for field in ("formula_image_pages", "legacy_math_pages",
                                 "ocr_pages", "low_text_pages", "math_pages", "figure_only_pages")
                 for n in coverage.get(field, [])]
     priority.extend(item["page"] for item in pages if re.search(r"\b(?:fig(?:ure)?\.?|table)\s*\d|[图表]\s*\d",
@@ -1303,6 +1588,8 @@ def run_workflow(
     image_renderer: Callable[[int], bytes] | None = None,
     usage: review_stages.Usage | None = None,
     figure_reader=None,
+    literature_search: bool = False, literature_until: str = "", literature_keywords: str = "",
+    literature_fulltext: bool = False,
 ) -> dict[str, Any]:
     """Run translation, review, or both. Progress callbacks may raise to cancel between requests."""
     if mode not in {"translate", "review", "full"}:
@@ -1339,6 +1626,13 @@ def run_workflow(
     if usage is not None:
         client.usage = usage
     client.review_depth = review_depth
+    if literature_fulltext and (literature_fulltext is not True or not literature_search):
+        raise WorkflowError("补充公开全文证据需要同时允许本次文献检索。")
+    if literature_search:
+        if (literature_search is not True or not allow_remote or not client.extended
+                or review_depth == "quick" or mode == "translate"):
+            raise WorkflowError("公开文献检索仅用于已授权联网的 DeepSeek 官方接口或 Codex 标准、深度审稿。")
+        literature.options(literature_until, literature_keywords)
     if mode in {"review", "full"}:
         if review_depth != "quick":
             stage = "梳理研究问题、方法、关键结论和假设"
@@ -1348,7 +1642,9 @@ def run_workflow(
                 source, dict(extraction), source if image_renderer else review_images or {})
             if not previews:
                 raise WorkflowError("没有可供审读的正文，请检查主稿与附件。")
-            plan = review_stages.outline(client, _structured, previews, preview_roles, large_context)
+            plan = review_stages.outline(client, _outline_structured, previews, preview_roles, large_context)
+            if getattr(client, "outline_shortened", False):
+                extraction["outline_shortened"] = True
             extraction["study_map"] = plan
         if image_renderer:
             if progress:
@@ -1370,9 +1666,37 @@ def run_workflow(
     elif review_depth == "standard" and (extraction.get("math_pages") or client.table_checks or any(
             review_stages.table_pairs(block) or review_stages.quantitative_leads(block) for block in review_blocks)):
         phases = ("integrated", "quantitative")
+    readers = {}
+    dual = client.hybrid and bool(review_blocks)
+    if dual:
+        # Neither reader gets the other reader's notes, replies or credentials.
+        ds = copy(client)
+        ds.hybrid = False
+        ds.opener = build_opener(ProxyHandler({}), _NoRedirect())
+        cli = ChatClient({"provider": "codex", "timeout": client.cli_timeout},
+                         allow_remote, check_cancelled=check_cancelled, on_retry=retry_progress)
+        cli.review_depth, cli.table_checks, cli.usage = review_depth, client.table_checks, client.usage
+        readers = {"deepseek": ds, "codex": cli}
+        phases = review_dual.phases(review_depth)
+    science = bool(plan and client.extended)
+    # A single manuscript-wide replication read, in parallel with the other solo passes.
+    # Dual readers already give independent perspectives, keep their submissions isolated.
+    replication = science and not dual and large_context
+    design = replication and review_design.applicable(plan, review_source)
+    if science:
+        if review_depth == "standard" and not dual:
+            # Quantitative leads are checked in the integrated read, avoiding a third full pass.
+            phases = ("integrated",)
+        phases = list(phases)
+        if replication:
+            phases.append("replication")
+        phases += [("deepseek", "science")] if dual else ["science"]
     completed = int(plan is not None)
     work_count = (completed + len(translation_sections) + len(review_blocks) * len(phases)
-                  + bool(review_blocks) + int(plan is not None))
+                  + bool(review_blocks) + int(bool(plan) or dual))
+    if science:
+        work_count -= (len(review_blocks) - 1) * (1 + int(replication))
+        work_count += int(literature_search) + int(design)
 
     def check_progress(message: str) -> None:
         nonlocal stage
@@ -1412,9 +1736,14 @@ def run_workflow(
         coverage["translated_pages"] = len(translated)
     if review_blocks:
         coverage["review_blocks"] = len(review_blocks)
+        if replication:
+            client.formula_checks = coverage["formula_checks"] = formula_tool.scan(review_source)
         coverage["review_depth"] = review_depth
-        coverage["review_passes"] = list(phases)
-        if "quantitative" in phases:
+        coverage["review_passes"] = [f"{who}/{focus}" for who, focus in phases] if dual else list(phases)
+        if dual:
+            coverage["dual_review"] = {"strategy": "independent_then_cross"}
+            read_started = monotonic()
+        if "quantitative" in phases or dual or science:
             # Keep arithmetic visible even when the model omits it during ranking.
             # These checks are never automatically promoted to review comments.
             coverage["arithmetic_checks"] = [
@@ -1426,35 +1755,141 @@ def run_workflow(
                                       "ocr_failed_pages", "ocr_unavailable"))
         normalized_pages = {page: _normalize_quote(text) for page, text in review_source.items()}
         synopses, issues = [], []
+        if science:
+            science_source = review_priority.sampling(review_source, roles, min(budget, 65000))
+            coverage["science_pages"] = sorted({part["page"] for part in science_source})
+            coverage["science_sampled"] = sum(len(p["text"]) for p in science_source) < sum(map(len, review_source.values()))
+
+        if replication:
+            reproduction_source = review_discovery.sample(
+                review_source, roles, min(budget, 36000 if review_depth == "standard" else 52000))
+            coverage["replication_pages"] = sorted({p["page"] for p in reproduction_source})
+            coverage["replication_sampled"] = sum(len(p["text"]) for p in reproduction_source) < sum(map(len, review_source.values()))
+
+        method_checks = []
+
         def run_pass(focus):
             if check_cancelled:
                 check_cancelled()
+            if focus == "design":
+                reader = copy(client)
+                reader.opener = build_opener(ProxyHandler({}), _NoRedirect())
+                reader.review_images = {}
+                windows = review_design.sample(review_source, roles, 32000 if review_depth == "standard" else 42000)
+                state = coverage["design_review"] = {
+                    "pages": sorted({w["page"] for w in windows}),
+                    "sampled": sum(len(w["text"]) for w in windows) < sum(map(len, review_source.values())),
+                    "checks": [],
+                }
+                try:
+                    reply = _structured(reader, {"task": "design_comparisons", "source": windows,
+                                                "language": review_language, "instruction": review_design.READ},
+                                        lambda r: isinstance(r.get("comparisons"), list), max_tokens=2600)
+                except WorkflowError:
+                    if check_cancelled:
+                        check_cancelled()
+                    state["status"] = "model_failed"
+                    return [], []
+                checks, found = review_design.evaluate(reply, windows, normalized_pages, review_language,
+                                                       _anchor_issues, _normalize_quote)
+                state.update(checks=checks, proposed=len(reply["comparisons"]), status="completed")
+                return [], found
+            if focus == "literature":
+                info = metadata or {}
+                lookup = literature.search(_text(info.get("title")), review_source, literature_until,
+                                           literature_keywords, _text(info.get("doi")), check_cancelled)
+                coverage["literature"] = lookup
+                if literature_fulltext:
+                    public_text.enrich(lookup, _text(info.get("title")), review_source, check_cancelled)
+                if not lookup["records"]:
+                    return [], []
+                reader = copy(readers["deepseek"] if dual else client)
+                reader.opener = build_opener(ProxyHandler({}), _NoRedirect())
+                reader.review_images = {}
+                try:
+                    findings = literature.compare(lookup, reader, science_source, normalized_pages,
+                                                  review_language, _anchor_issues)
+                except WorkflowError:
+                    if check_cancelled:
+                        check_cancelled()
+                    lookup["status"] = "model_failed"
+                    return [], []
+                if dual:
+                    for item in findings:
+                        item["reviewer"] = "deepseek"
+                return [], findings
+            if dual:
+                who, focus = focus
+                reader = copy(readers[who])
+                reader.independent_read = True
+                reader.opener = build_opener(ProxyHandler({}), _NoRedirect())
+                reader.review_images = client.review_images if who == "deepseek" and focus == "integrated" else {}
+                try:
+                    return _review_block(reader, science_source if focus == "science" else block,
+                                         review_language, normalized_pages, focus=focus,
+                                         plan=plan if who == "deepseek" and focus != "science" else None,
+                                         method_checks=method_checks)
+                except WorkflowError as exc:
+                    raise WorkflowError(f"{review_dual.LABELS[who]} 独立审读失败。{exc}") from exc
             reader = client
             if len(phases) > 1:
                 reader = copy(client)
                 reader.opener = build_opener(ProxyHandler({}), _NoRedirect())
                 # Never send the same set of page images to each independent reader.
-                reader.review_images = client.review_images if focus == "quantitative" else {}
-            return _review_block(reader, block, review_language, normalized_pages, focus=focus, plan=plan)
+                image_pass = "quantitative" if "quantitative" in phases else "integrated"
+                reader.review_images = client.review_images if focus == image_pass else {}
+            source_for_pass = science_source if focus == "science" else (
+                reproduction_source if focus == "replication" else block)
+            return _review_block(reader, source_for_pass,
+                                 review_language, normalized_pages, focus=focus,
+                                 plan=None if focus == "science" else plan, method_checks=method_checks)
 
         for index, block in enumerate(review_blocks, 1):
             pages_label = "、".join(map(str, sorted({part["page"] for part in block})))
-            check_progress(f"核查研究设计、数学与结果（{index}/{len(review_blocks)}）" if len(phases) > 1 else
+            active = phases if index == 1 or not science else phases[:-(1 + int(replication))]
+            if index == 1 and design:
+                active = [*active[:-1], "design", active[-1]]
+                coverage["review_passes"].insert(-1, "design")
+            lookup = index == 1 and science and literature_search
+            if lookup:
+                active = ["literature", *active]
+                coverage["review_passes"].append("literature")
+            check_progress("检索公开文献，对照创新性、方法与结论" if lookup else
+                           "核查研究贡献、关键对照与实际复现条件" if science and index == 1 else
+                           f"DeepSeek 与 Codex CLI 独立审读（{index}/{len(review_blocks)}）" if dual else
+                           f"核查研究设计、数学与结果（{index}/{len(review_blocks)}）" if len(phases) > 1 else
                            f"通读稿件并核对方法与结果（{len(review_source)} 页）" if len(review_blocks) == 1
                            else f"审读稿件片段 {index}/{len(review_blocks)}（第 {pages_label} 页）")
             try:
-                if len(phases) > 1 and client.extended:
-                    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="review-reader") as pool:
-                        results = list(pool.map(run_pass, phases))
+                if len(active) > 1 and client.extended:
+                    workers = 3 if replication and client.official_deepseek else 2
+                    workers += int(client.official_deepseek and "design" in active)
+                    with ThreadPoolExecutor(max_workers=workers + int(bool(lookup) and client.official_deepseek),
+                                            thread_name_prefix="review-reader") as pool:
+                        results = list(pool.map(run_pass, active))
                 else:
-                    results = [run_pass(focus) for focus in phases]
+                    results = [run_pass(focus) for focus in active]
             except WorkflowError as exc:
                 raise WorkflowError(f"审读第 {pages_label} 页时失败。{exc}") from exc
+            if science and index == 1:
+                coverage["scientific_assessment"] = [s.partition(": ")[2] for s in results[-1][0]][:4]
+                coverage["method_checks"] = method_checks[:3]
             for block_synopses, block_issues in results:
                 synopses.extend(block_synopses)
                 issues.extend(block_issues)
                 completed += 1
-        issues = _unique_issues(issues)
+        if dual:
+            coverage["dual_review"]["read_seconds"] = round(monotonic() - read_started, 2)
+        before_dedup = len(issues)
+        unique_issues = _unique_issues(issues)
+        if science:
+            retained = {id(i) for i in unique_issues}
+            coverage["merged_candidates"] = [
+                {key: i.get(key) for key in ("review_pass", "page", "quote", "initial_comment_zh",
+                                             "initial_comment_en", "verified")}
+                for i in issues if id(i) not in retained]
+        issues = unique_issues
+        review_links.attach(review_source, issues, coverage)
         coverage["reviewed_pages"] = len(review_source)
         coverage["verified_issues"] = sum(issue["verified"] for issue in issues)
         coverage["corrected_pages"] = sum("reported_page" in issue for issue in issues)
@@ -1468,17 +1903,60 @@ def run_workflow(
         try:
             revision = _comparison_notes(client, comparison, review_language, check_progress)
             supplementary = _supporting_notes(client, supporting, review_language, check_progress)
-            if plan:
+            if dual:
+                evidence = _review_evidence(issues, expanded=True)
+                review_dual.cross_check(readers, _audit_structured, issues, evidence, review_source, roles, replies,
+                                        plan, coverage, review_depth, check_progress, supplementary)
+                completed += 1
+            elif plan:
                 evidence = _review_evidence(issues, expanded=client.extended)
-                review_stages.audit(client, _structured, issues, evidence, review_source, roles, replies, plan,
+                if large_context and evidence:
+                    packet = review_facts.packet(evidence, issues, review_source, client.review_images)
+                    if packet["cases"]:
+                        check_progress("核对科研假设、实验条件和图表证据")
+                        for attempt in range(2):
+                            request = packet if not attempt else review_facts.recovery(packet)
+                            try:
+                                records = client.complete(request, max_tokens=2600)
+                            except ModelReplyError:
+                                records = {}
+                            except WorkflowError:
+                                review_facts.apply(packet, {}, evidence, issues, coverage)
+                                break
+                            review_facts.apply(request, records, evidence, issues, coverage)
+                            if coverage["fact_review"]["items"]:
+                                break
+                        coverage["fact_review"]["retried"] = bool(attempt)
+                        coverage["fact_review"]["image_pages"] = packet["image_pages"]
+                        review_reasoning.prepare(review_source, issues, evidence, coverage)
+                        if not coverage["fact_review"]["items"]:
+                            check_progress("实验条件复核未完成，继续逐条检查原文")
+                review_stages.audit(client, _audit_structured, issues, evidence, review_source, roles, replies, plan,
                                     coverage, review_depth, check_progress, supplementary, large_context)
                 completed += 1
+            if science:
+                review_discovery.preserve(issues)
             review_evidence.hold_unsupported(issues)
             output["review"] = _make_review(client, synopses, issues, metadata or {}, review_language, template,
                                              coverage, check_progress, revision, supplementary,
                                              review_source, roles=roles, replies=replies, plan=plan)
+            if science:
+                review_discovery.trace(issues, coverage, before_dedup)
+                coverage["related_titles"] = review_priority.related_titles(_text((metadata or {}).get("title")), review_source)
+            if literature_fulltext and coverage.get("literature", {}).get("fulltext", {}).get("usable"):
+                check_progress("对照同篇开放论文的研究方法与结果")
+                try:
+                    public_text.verify(coverage["literature"], readers["deepseek"] if dual else client)
+                except WorkflowError:
+                    coverage["literature"]["fulltext"]["unavailable"] = True
+            if dual:
+                review_dual.finish(issues, coverage)
+            review_links.attach(review_source, issues, coverage, display=True)
+            if "formula_checks" not in coverage:
+                review_iteration.add_physical_checks(review_source, coverage)
         except WorkflowError as exc:
-            raise WorkflowError(f"{stage}时失败。{exc}") from exc
+            phase = next(iter(getattr(exc, "__notes__", [])), stage)
+            raise WorkflowError(f"{phase}时失败。{exc}") from exc
         completed += 1
     coverage.pop("figure_clues", None)
     coverage["api_usage"] = client.usage.summary()

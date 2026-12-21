@@ -1,0 +1,332 @@
+[
+  {
+    "title": "HyDesign: a tool for sizing optimization of grid-connected hybrid power plants including wind, solar photovoltaic, and lithium-ion batteries",
+    "doi": "10.5194/wes-9-759-2024",
+    "year": "2024"
+  },
+  {
+    "title": "Enabling efficient sizing of hybrid power plants: a surrogate-based approach to energy management system modeling",
+    "doi": "10.5194/wes-10-559-2025",
+    "year": "2025"
+  },
+  {
+    "title": "Case study of a site-specific design and operation optimization of a wind farm co-located PEM electrolyzer and BESS including degradation",
+    "doi": "10.5194/wes-11-3509-2026",
+    "year": "2026"
+  },
+  {
+    "title": "Backup power supply for a hydrogen-producing offshore wind turbine – a technology comparison",
+    "doi": "10.5194/wes-10-1807-2025",
+    "year": "2025"
+  },
+  {
+    "title": "Optimizing the operation of energy islands with predictive nonlinear programming – a case study based on the Princess Elisabeth Energy Island",
+    "doi": "10.5194/wes-11-349-2026",
+    "year": "2026"
+  },
+  {
+    "title": "Deep learning to estimate lithium-ion battery state of health without additional degradation experiments",
+    "doi": "10.1038/s41467-023-38458-w",
+    "year": "2023"
+  },
+  {
+    "title": "Physics-informed neural network for lithium-ion battery degradation stable modeling and prognosis",
+    "doi": "10.1038/s41467-024-48779-z",
+    "year": "2024"
+  },
+  {
+    "title": "Operando Li metal plating diagnostics via MHz band electromagnetics",
+    "doi": "10.1038/s41467-023-43138-w",
+    "year": "2023"
+  },
+  {
+    "title": "Operando visualisation of lithium plating by ultrasound imaging of battery cells",
+    "doi": "10.1038/s41467-024-54319-6",
+    "year": "2024"
+  },
+  {
+    "title": "Manipulation of lithium dendrites based on electric field relaxation enabling safe and long-life lithium-ion batteries",
+    "doi": "10.1038/s41467-025-58818-y",
+    "year": "2025"
+  },
+  {
+    "title": "Predicting the heat release variability of Li-ion cells under thermal runaway with few or no calorimetry data",
+    "doi": "10.1038/s41467-024-52653-3",
+    "year": "2024"
+  },
+  {
+    "title": "Thermal runaway prevention through scalable fabrication of safety reinforced layer in practical Li-ion batteries",
+    "doi": "10.1038/s41467-024-52766-9",
+    "year": "2024"
+  },
+  {
+    "title": "Mechanical shutdown of battery separators: Silicon anode failure",
+    "doi": "10.1038/s41467-024-54313-y",
+    "year": "2024"
+  },
+  {
+    "title": "Robust interface and reduced operation pressure enabled by co-rolling dry-process for stable all-solid-state batteries",
+    "doi": "10.1038/s41467-025-59363-4",
+    "year": "2025"
+  },
+  {
+    "title": "Electron-conductive binder for silicon negative electrode enabling low-pressure all-solid-state batteries",
+    "doi": "10.1038/s41467-025-66851-0",
+    "year": "2025"
+  },
+  {
+    "title": "Smart gel polymer electrolytes enlightening high safety and long life sodium ion batteries",
+    "doi": "10.1038/s41467-025-57964-7",
+    "year": "2025"
+  },
+  {
+    "title": "Enhanced sodium storage in hard carbon via solvent co-intercalation electrolyte enabling Ah-level pouch cells at low temperatures",
+    "doi": "10.1038/s41467-026-69237-y",
+    "year": "2026"
+  },
+  {
+    "title": "HybridoNet-Adapt: A domain-adapted framework for accurate lithium-ion battery RUL prediction",
+    "doi": "10.1371/journal.pone.0335066",
+    "year": "2025"
+  },
+  {
+    "title": "LSTM-based estimation of lithium-ion battery SOH using data characteristics and spatio-temporal attention",
+    "doi": "10.1371/journal.pone.0312856",
+    "year": "2024"
+  },
+  {
+    "title": "A lithium-ion batteries SOH estimation method based on extracting new features during the constant voltage charging stage and improving BPNN",
+    "doi": "10.1371/journal.pone.0324868",
+    "year": "2025"
+  },
+  {
+    "title": "Research on predicting the state of health of lithium-ion batteries via back propagation network based on multi-feature combination of electrochemical impedance spectroscopy",
+    "doi": "10.1371/journal.pone.0354706",
+    "year": "2026"
+  },
+  {
+    "title": "Effect of thermal gradients on inhomogeneous degradation in lithium-ion batteries",
+    "doi": "10.1038/s44172-023-00124-w",
+    "year": "2023"
+  },
+  {
+    "title": "Degradation in parallel-connected lithium-ion battery packs under thermal gradients",
+    "doi": "10.1038/s44172-023-00153-5",
+    "year": "2024"
+  },
+  {
+    "title": "Operando monitoring of thermal runaway in commercial lithium-ion cells via advanced lab-on-fiber technologies",
+    "doi": "10.1038/s41467-023-40995-3",
+    "year": "2023"
+  },
+  {
+    "title": "Battery electronification: intracell actuation and thermal management",
+    "doi": "10.1038/s41467-024-49389-5",
+    "year": "2024"
+  },
+  {
+    "title": "Numerical investigation of module-level inhomogeneous ageing in lithium-ion batteries from temperature gradients and electrical connection topologies",
+    "doi": "10.1038/s44172-024-00222-3",
+    "year": "2024"
+  },
+  {
+    "title": "Origin of crack propagation in lithium cobalt oxide positive electrode for lithium-ion batteries",
+    "doi": "10.1038/s41467-026-75373-2",
+    "year": "2026"
+  },
+  {
+    "title": "Interplay between electrochemical reactions and mechanical responses in silicon–graphite anodes and its impact on degradation",
+    "doi": "10.1038/s41467-021-22662-7",
+    "year": "2021"
+  },
+  {
+    "title": "Nonintrusive thermal-wave sensor for operando quantification of degradation in commercial batteries",
+    "doi": "10.1038/s41467-023-43808-9",
+    "year": "2023"
+  },
+  {
+    "title": "Model-constrained deep learning for online fault diagnosis in Li-ion batteries over stochastic conditions",
+    "doi": "10.1038/s41467-025-56832-8",
+    "year": "2025"
+  },
+  {
+    "title": "Fully printable integrated multifunctional sensor arrays for intelligent lithium-ion batteries",
+    "doi": "10.1038/s41467-025-62657-2",
+    "year": "2025"
+  },
+  {
+    "title": "Battery smart sensing via a virtual reference electrode",
+    "doi": "10.1038/s41467-026-76535-y",
+    "year": "2026"
+  },
+  {
+    "title": "In-situ detection of pH and dissolved oxygen in electrolyte of aqueous zinc-ion batteries",
+    "doi": "10.1038/s41467-025-63260-1",
+    "year": "2025"
+  },
+  {
+    "title": "Deep learning-based segmentation of lithium-ion battery microstructures enhanced by artificially generated electrodes",
+    "doi": "10.1038/s41467-021-26480-9",
+    "year": "2021"
+  },
+  {
+    "title": "Early prediction of lithium-ion battery degradation with a generative pre-trained transformer",
+    "doi": "10.1038/s41467-025-66819-0",
+    "year": "2025"
+  },
+  {
+    "title": "A family of oxychloride amorphous solid electrolytes for long-cycling all-solid-state lithium batteries",
+    "doi": "10.1038/s41467-023-39197-8",
+    "year": "2023"
+  },
+  {
+    "title": "Overcoming low initial coulombic efficiencies of Si anodes through prelithiation in all-solid-state batteries",
+    "doi": "10.1038/s41467-024-47352-y",
+    "year": "2024"
+  },
+  {
+    "title": "Creep-type all-solid-state cathode achieving long life",
+    "doi": "10.1038/s41467-024-48174-8",
+    "year": "2024"
+  },
+  {
+    "title": "Shear force effect of the dry process on cathode contact coverage in all-solid-state batteries",
+    "doi": "10.1038/s41467-024-49183-3",
+    "year": "2024"
+  },
+  {
+    "title": "All-solid-state batteries designed for operation under extreme cold conditions",
+    "doi": "10.1038/s41467-024-55154-5",
+    "year": "2025"
+  },
+  {
+    "title": "Operando neutron imaging-guided gradient design of Li-ion solid conductor for high-mass-loading cathodes",
+    "doi": "10.1038/s41467-025-62518-y",
+    "year": "2025"
+  },
+  {
+    "title": "Mechanofusion-derived cathode composite microstructures with scalable mixed conducting matrix coatings for solid state batteries",
+    "doi": "10.1038/s41467-026-71305-2",
+    "year": "2026"
+  },
+  {
+    "title": "Low-pressure operation of all-solid-state batteries enabled by an organic electrode",
+    "doi": "10.1038/s41467-026-79379-8",
+    "year": "2026"
+  },
+  {
+    "title": "Alkaline-based aqueous sodium-ion batteries for large-scale energy storage",
+    "doi": "10.1038/s41467-024-44855-6",
+    "year": "2024"
+  },
+  {
+    "title": "A weakly coordinating-intervention strategy for modulating Na + solvation sheathes and constructing robust interphase in sodium-metal batteries",
+    "doi": "10.1038/s41467-024-50751-w",
+    "year": "2024"
+  },
+  {
+    "title": "High-entropy sulfoselenide as negative electrodes with fast kinetics and high stability for sodium-ion batteries",
+    "doi": "10.1038/s41467-025-59078-6",
+    "year": "2025"
+  },
+  {
+    "title": "Fluorinated sodiophilic interphase for high-rate and low-temperature initially anode-free sodium battery",
+    "doi": "10.1038/s41467-025-66965-5",
+    "year": "2025"
+  },
+  {
+    "title": "An aqueous electrolyte densified by perovskite SrTiO 3 enabling high-voltage zinc-ion batteries",
+    "doi": "10.1038/s41467-023-40462-z",
+    "year": "2023"
+  },
+  {
+    "title": "Anti-dendrite separator interlayer enabling staged zinc deposition for enhanced cycling stability of aqueous zinc batteries",
+    "doi": "10.1038/s41467-024-55153-6",
+    "year": "2025"
+  },
+  {
+    "title": "Ordered zinc electrodeposition from single-crystal units to polycrystalline stacking within solid-electrolyte interphase in battery anodes",
+    "doi": "10.1038/s41467-025-58063-3",
+    "year": "2025"
+  },
+  {
+    "title": "Zinc-oligoether carboxylate salts as electrolyte additives for aqueous Zn metal batteries",
+    "doi": "10.1038/s41467-025-67435-8",
+    "year": "2025"
+  },
+  {
+    "title": "Regulating zinc nucleation and growth with low-surface-tension electrolytes for practical aqueous zinc metal batteries",
+    "doi": "10.1038/s41467-026-68393-5",
+    "year": "2026"
+  },
+  {
+    "title": "Development of quasi-solid-state anode-free high-energy lithium sulfide-based batteries",
+    "doi": "10.1038/s41467-022-32031-7",
+    "year": "2022"
+  },
+  {
+    "title": "An electron-deficient carbon current collector for anode-free Li-metal batteries",
+    "doi": "10.1038/s41467-021-25848-1",
+    "year": "2021"
+  },
+  {
+    "title": "Unveiling the autocatalytic growth of Li 2 S crystals at the solid-liquid interface in lithium-sulfur batteries",
+    "doi": "10.1038/s41467-024-53797-y",
+    "year": "2024"
+  },
+  {
+    "title": "Advancing lithium metal electrode beyond 99.9% coulombic efficiency via super-saturated electrolyte with compressed solvation structure",
+    "doi": "10.1038/s41467-025-59563-y",
+    "year": "2025"
+  },
+  {
+    "title": "A highly utilized and practical lithium-sulfur positive electrode enabled in all-solid-state batteries",
+    "doi": "10.1038/s41467-026-69750-0",
+    "year": "2026"
+  },
+  {
+    "title": "Breaking the rate limiting barrier in lithium||sulfur batteries via spin state engineering",
+    "doi": "10.1038/s41467-026-70974-3",
+    "year": "2026"
+  },
+  {
+    "title": "Sustainable upcycling of mixed spent cathodes to a high-voltage polyanionic cathode material",
+    "doi": "10.1038/s41467-024-48181-9",
+    "year": "2024"
+  },
+  {
+    "title": "Collaborative and privacy-preserving retired battery sorting for profitable direct recycling via federated machine learning",
+    "doi": "10.1038/s41467-023-43883-y",
+    "year": "2023"
+  },
+  {
+    "title": "Efficient direct repairing of lithium- and manganese-rich cathodes by concentrated solar radiation",
+    "doi": "10.1038/s41467-024-45754-6",
+    "year": "2024"
+  },
+  {
+    "title": "Pathway decisions for reuse and recycling of retired lithium-ion batteries considering economic and environmental functions",
+    "doi": "10.1038/s41467-024-52030-0",
+    "year": "2024"
+  },
+  {
+    "title": "Life cycle comparison of industrial-scale lithium-ion battery recycling and mining supply chains",
+    "doi": "10.1038/s41467-025-56063-x",
+    "year": "2025"
+  },
+  {
+    "title": "Lithium-ion battery recycling relieves the threat to material scarcity amid China’s electric vehicle ambitions",
+    "doi": "10.1038/s41467-025-61481-y",
+    "year": "2025"
+  },
+  {
+    "title": "Efficient recycling of spent Li-ion battery cathodes by laser-induced high-temperature thermal shock",
+    "doi": "10.1038/s41467-025-62434-1",
+    "year": "2025"
+  },
+  {
+    "title": "Upcycling spent layered oxides into high-capacity Li-rich materials for next-generation lithium-ion batteries",
+    "doi": "10.1038/s41467-026-72531-4",
+    "year": "2026"
+  }
+]

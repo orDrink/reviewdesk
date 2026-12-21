@@ -55,6 +55,7 @@ class JobPersistenceTest(unittest.TestCase):
             artifact = client.get("/api/artifacts/" + record["artifacts"][0]["id"]).json()
             self.assertEqual(artifact["data"]["coverage"], {
                 "reviewed_pages": 1, "total_pages": 2, "unindexed_pages": 1, "pdf_located_issues": 0,
+                "pdf_partial_locations": 0,
             })
 
     def test_deepseek_env_key_can_pass_connection_test_and_recover_from_review_522(self):

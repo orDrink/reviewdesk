@@ -641,7 +641,7 @@ function settingsPage() {
     </section>
     <div class="items-grid"><section class="panel" id="provider-settings" tabindex="-1"><header class="panel-header"><h2>模型连接</h2>${config.model ? `<span class="status ${config.is_remote ? "due" : "active"}">${config.is_remote ? "远程端点" : "本地端点"}</span>` : '<span class="status">未配置</span>'}</header><div class="panel-body"><form id="settings-form" class="settings-stack"><div class="form-grid">
     <label class="form-field">服务类型<select id="provider-select" name="provider">${options(Object.fromEntries(Object.entries(providers).map(([key, [label]]) => [key, label])), config.provider || "ollama")}</select></label>
-    <p class="hint wide">使用 Codex CLI 请先在本机登录。已设置官方 DeepSeek 时，可在每次审稿时直接选择 DeepSeek、Codex CLI 或协同审稿，无需切换密钥。</p>
+    <p class="hint wide">新建配置默认使用 DeepSeek 单模型，无需安装 Codex。使用 Codex CLI 请先在本机登录。已设置官方 DeepSeek 时，可在每次审稿时直接选择 DeepSeek、Codex CLI 或协同审稿，无需切换密钥。</p>
     <label class="form-field">请求超时（秒）<input name="timeout" type="number" min="5" max="600" value="${html(config.timeout || 120)}" required></label>
     <label class="form-field wide">API 基础地址<input id="base-url" name="base_url" type="url" value="${html(config.base_url || "http://127.0.0.1:11434/v1")}" required placeholder="http://127.0.0.1:11434/v1"></label>
     <label class="form-field wide">模型标识<input name="model" type="text" value="${html(config.model)}" placeholder="填写已安装或服务商提供的模型名" required></label>
@@ -1049,10 +1049,145 @@ function currentPdf() {
 
 const decisionLabels = {accepted:"已采纳", rejected:"已否决", pending:"待决定"};
 const issueScopes = {all:"全部意见",recommended:"AI 推荐",pending:"待决定",accepted:"已采纳",rejected:"已否决",check:"待核查",manual:"手工批注"};
+const readerLabels = {deepseek:"DeepSeek", codex:"Codex CLI"};
+function originLabel(issue) {
+  const first = Object.hasOwn(readerLabels, issue.reviewer) && readerLabels[issue.reviewer];
+  const second = Object.hasOwn(readerLabels, issue.checked_by) && readerLabels[issue.checked_by];
+  return first ? first+" 初审"+(second ? " · "+second+" 复核" : " · 未交叉复核") : "";
+}
+const impactNames = {central:"影响核心结论", material:"影响解释或复现", local:"局部问题", omit:"排序时搁置"};
+const screeningLabels = {
+  location:"引文未定位", audit:"复核未通过或待定", ranking:"排序搁置",
+  synthesis:"汇总未选", guard:"最终核查移出", selected:"AI 推荐"
+};
+function selectionCheck(artifact, coverage) {
+  const audit = coverage.selection_check;
+  if (!audit) return "";
+  if (!["ok","partial"].includes(audit.status)) return '<p class="hint">合并复核未完成，已保留原有排序与意见。</p>';
+  const changes = (audit.changes || []).filter(x=>x.retained);
+  const issues = artifact.data.issues || [];
+  return '<details class="method-checks selection-check" '+(changes.length ? 'open' : '')+'><summary>合并复核 · 核对 '+Number(audit.answered ?? audit.examined?.length ?? 0)+' 条 · 补回 '+changes.length+' 条</summary>'+
+    '<p class="hint">对照最终措辞，检查两条意见能否由同一项证据回答。最多调整两条，不自动改写原句。</p>'+
+    (audit.status==="partial" ? '<p class="hint">只获得部分有效复核，未返回的候选保持原状。</p>' : '')+
+    changes.map(change=>{
+      const item = issues[change.index];
+      if (!item) return "";
+      const prior = Number.isInteger(change.target) ? issues[change.target] : null;
+      return '<article><strong>'+(prior ? "替换" : "补入")+' · 第 '+Number(item.page)+' 页</strong>'+
+        '<p>'+html(item.comment_zh || item.comment_en)+'</p><p class="hint">'+html(change.reason)+'</p>'+
+        (prior ? '<details><summary>被替换的候选</summary><p>'+html(prior.comment_zh || prior.comment_en)+'</p></details>' : '')+'</article>';
+    }).join("")+'</details>';
+}
+
+function sourceLabel(c) {
+  return c.source_type === "body" ? "正文 · "+(c.section || "研究内容") : "摘要";
+}
+function pmcLink(c) {
+  return c.source_type === "body" && /^PMC[1-9][0-9]{1,9}$/.test(c.pmcid) ?
+    '　<a class="literature-link" target="_blank" rel="noopener noreferrer" href="https://pmc.ncbi.nlm.nih.gov/articles/'+html(c.pmcid)+'/">查看 PMC 全文</a>' : "";
+}
+function fulltextStatus(r) {
+  const f = r.fulltext;
+  if (!f) return "";
+  const cited = new Set((r.comparisons || []).filter(c=>c.source_type==="body" || c.body_check).map(c=>c.doi)).size;
+  const timing = f.requests ? ' · '+Number(f.seconds)+' 秒' : "";
+  const note = f.unavailable || f.invalid ? "正文核对未完成，请核对原始对照。" : !f.requests ? "无符合条件的开放全文。" : !f.usable ? "未获得可核验正文，保留摘要。"
+    : !cited ? "正文已读取，对照没有引用正文。" : "正文和摘要引文分开标明。";
+  return '<p class="hint">PMC 开放全文 · 请求 '+Number(f.requests)+' 篇 · 读取 '+Number(f.usable)+' 篇 · 引用 '+cited+' 篇'+timing+'　'+note+'</p>';
+}
+
+
+function screeningSummary(c) {
+  const t = c.screening;
+  if (!t?.by_stage) return "";
+  const stats = Object.entries(screeningLabels).map(([key,name])=>
+    `<div><strong>${Number(t.by_stage[key] || 0)}</strong><span>${name}</span></div>`).join("");
+  const questions = c.study_map?.replication_questions;
+  return `<details class="screening-summary" open><summary>意见筛选过程 · ${Number(t.candidates)} 条候选，推荐 ${Number(t.by_stage.selected || 0)} 条</summary>
+    <div class="screening-counts">${stats}</div>
+    <p class="hint">解析出 ${Number(t.parsed)} 条，合并 ${Number(t.duplicates)} 条完全重复意见。每条候选只统计一次，手工采纳不改变计数。</p>
+    ${c.replication_pages?.length ? `<p class="hint">独立复现检查${c.replication_sampled ? "（节选）" : ""}提出 ${Number(t.replication)} 条，入选 ${Number(t.replication_selected)} 条。</p>` : ""}
+    ${questions?.length && c.replication_pages?.length ? `<details><summary>查看复现检查关注的问题</summary><ol>${questions.map(q=>`<li>${html(q)}</li>`).join("")}</ol>
+      <p class="hint">这些是初读时提出的问题。是否构成审稿意见取决于证据核查。</p></details>` : ""}
+    <p class="hint">在意见范围中选择「汇总未选」可回看复核后未进入草稿的意见。未定位或存在反证的条目需单独核对。</p></details>`;
+}
+const researchAxes = {design:"实验设计与对照", mechanism:"机理与因果", measurement:"测量与数据", calculation:"计算与公式", generalization:"验证与外推", novelty:"创新性", reporting:"报告与复现"};
+const basisLabels = {supported:"原文支持", conditional:"有条件成立", conflict:"判断冲突"};
+function checkLabel(c) {
+  if (!c || !Object.hasOwn(basisLabels,c.basis) || !Object.hasOwn(impactNames,c.impact)) return "";
+  return basisLabels[c.basis]+" · "+impactNames[c.impact];
+}
+function screeningLine(issue) {
+  const check = issue.priority_check;
+  const qid = Number(issue.question_id);
+  const topic = Object.hasOwn(researchAxes, issue.research_axis) ? researchAxes[issue.research_axis] : "";
+  const research = topic || qid ? `<p class="hint"><strong>${html(topic)}${qid ? " · Q"+qid : ""}</strong>　${html(issue.research_question || "")}${issue.question_gap ? " · 此问题尚未入选" : issue.question_recovered && issue.recommended ? " · 补回" : ""}</p>` : "";
+  const audit = issue.test_gap ? "检验条件未写入推荐稿" : issue.test_unchecked ? "未取得有效反查记录" :
+    Number.isInteger(issue.included_in) ? "条件已并入另一条推荐意见，注意避免重复勾选" :
+    Number.isInteger(issue.trace_source) ? "已并入补充检验条件" : "";
+  const warning = issue.check_figure_page ? `<p class="hint review-warning">第 ${Number(issue.check_figure_page)} 页图表编号未能核实，采纳前请对照原图。</p>` : "";
+  const note = warning + research + (audit ? `<p class="hint"><strong>定稿反查 · ${audit}</strong></p>` : "") + (checkLabel(check) ? `<p class="hint"><strong>复查 · ${checkLabel(check)}</strong>　${html(check.reason_zh)}</p>` : "");
+  if (!Object.hasOwn(screeningLabels, issue.screening_stage)) return note;
+  return note + `<p class="hint">原始筛选结果　${screeningLabels[issue.screening_stage]}${issue.selection_reason ? " · "+html(issue.selection_reason) : ""}${issue.comparison_reason ? " · 对照复核补充依据　"+html(issue.comparison_reason) : ""}</p>`;
+}
+function priorityLabel(issue) {
+  return [issue.review_pass === "design" ? "实验设计与对照" : issue.review_pass === "literature" ? "文献对照" : issue.review_pass === "science" ? "整体科研判断" : issue.review_pass === "replication" ? "复现检查" : "", Object.hasOwn(impactNames,issue.impact) ? impactNames[issue.impact] : ""].filter(Boolean).join(" · ");
+}
+function scopeChoices(rows, current) {
+  const choices = {...issueScopes};
+  if (rows.some(i=>i.opposition_hold) || current === "opposed") choices.opposed = "反方复核移回候选";
+  if (rows.some(i=>i.opposition_conflict) || current === "opposition-conflict") choices["opposition-conflict"] = "反方冲突待核实";
+  if (rows.some(i=>i.check_figure_page) || current === "figure-check") choices["figure-check"] = "图号待核实";
+  if (rows.some(i=>i.question_gap) || current === "question-gap") choices["question-gap"] = "未入选的独立问题";
+  if (rows.some(i=>i.test_gap || i.test_unchecked) || current === "trace-gap") choices["trace-gap"] = "检验条件待核对";
+  if (rows.some(i=>Number.isInteger(i.trace_source)) || current === "trace-attached") choices["trace-attached"] = "已补入检验条件";
+  for (const [axis,label] of Object.entries(researchAxes)) {
+    if (rows.some(i=>i.research_axis === axis) || current === "axis-"+axis) choices["axis-"+axis] = "研究 · "+label;
+  }
+  for(let n=1;n<=5;n++) {
+    if(rows.some(i=>i.question_id === n) || current === "question-"+n) choices["question-"+n] = "研究问题 Q"+n;
+  }
+  for (const [key,label] of Object.entries(basisLabels)) {
+    if (rows.some(i=>i.priority_check?.basis === key) || current === "basis-"+key) choices["basis-"+key] = "复查 · "+label;
+  }
+  if (rows.some(i=>i.review_pass === "design") || current === "design") choices.design = "实验设计与对照";
+  if (rows.some(i=>i.review_pass === "replication") || current === "replication") choices.replication = "复现检查";
+  for (const key of ["audit","ranking","synthesis","guard"]) {
+    if (rows.some(i=>i.screening_stage === key) || current === "stage-"+key) choices["stage-"+key] = screeningLabels[key];
+  }
+  if (rows.some(i=>i.selection_check?.applied && i.recommended) || current === "rescued") choices.rescued = "合并复核补回";
+  if (rows.some(i=>i.review_pass === "literature") || current === "literature") choices.literature = "文献对照";
+  if (rows.some(i=>i.review_pass === "science") || current === "science") choices.science = "整体科研判断";
+  for (const [key,label] of Object.entries(impactNames)) {
+    if (rows.some(i=>i.impact === key) || current === key) choices[key] = label;
+  }
+  if (rows.some(i=>i.audit_status) || current === "reserve") choices.reserve = "复核通过但未推荐";
+  if (rows.some(i=>i.reviewer) || ["codex","deepseek"].includes(current)) Object.assign(choices,{codex:"Codex CLI 初审",deepseek:"DeepSeek 初审"});
+  return choices;
+}
 function scopeMatch(i, filter) {
+  if (filter === "opposed") return Boolean(i.opposition_hold);
+  if (filter === "opposition-conflict") return Boolean(i.opposition_conflict);
+  if (filter === "figure-check") return Boolean(i.check_figure_page);
+  if(filter === "trace-gap") return Boolean(i.test_gap || i.test_unchecked);
+  if(filter === "trace-attached") return Number.isInteger(i.trace_source);
+  if (filter === "question-gap") return Boolean(i.question_gap);
+  if (filter?.startsWith("question-")) return i.question_id === Number(filter.slice(9));
+  if (filter?.startsWith("axis-")) return i.research_axis === filter.slice(5);
+  if (filter?.startsWith("basis-")) return i.priority_check?.basis === filter.slice(6);
+  if (filter === "design") return i.review_pass === "design";
+  if (filter === "replication") return i.review_pass === "replication";
+  if (filter?.startsWith("stage-")) return i.screening_stage === filter.slice(6);
+  if (filter === "rescued") return i.selection_check?.applied && i.recommended;
+  if (filter === "literature") return i.review_pass === "literature";
+  if (filter === "science") return i.review_pass === "science";
+  if (Object.hasOwn(impactNames,filter)) return i.impact === filter;
+  if (filter === "reserve") return Boolean(i.verified && !i.recommended && !i.contradicted &&
+    !i.requires_check && !i.editor_hold && !i.manual_check && ["keep","narrow"].includes(i.audit_status));
+  if (filter === "codex" || filter === "deepseek") return i.reviewer === filter;
   if (filter === "all") return true;
   if (filter === "manual") return i.source === "manual";
-  if (filter === "check") return Boolean(i.requires_check || i.audit_status === "uncertain" || i.ocr_quote);
+  if (filter === "check") return Boolean(i.requires_check || i.audit_status === "uncertain" || i.audit_status === "unassessed" || i.ocr_quote);
   if (filter === "recommended") return Boolean(i.recommended);
   return i.source === "ai" && (i.decision || "pending") === filter;
 }
@@ -1137,13 +1272,302 @@ function rectStyle(rect) {
 }
 
 function overlayMarkup(file, page) {
-  return visibleIssues(file.id).filter(issue => Number(issue.page) === page).flatMap(issue => (issue.rects || []).map((rect, index) => {
+  const picked = state.evidenceTarget;
+  const linked = picked && picked.file === file.id && picked.page === page && picked.id === state.annotationId;
+  const highlight = linked ? (picked.rects || []).map(rect => rectStyle(rect)).filter(Boolean)
+    .map(style=>`<span class="overlay linked-highlight" style="${style}" aria-hidden="true"></span>`).join("") : "";
+  return highlight + visibleIssues(file.id).filter(issue => Number(issue.page) === page).flatMap(issue => (issue.rects || []).map((rect, index) => {
     const style = rectStyle(rect);
     if (!style) return "";
     const active = String(state.annotationId) === String(issue.id);
     return `<button type="button" class="overlay ${issueSeverity(issue)}${active ? " active" : ""}" style="${style}" data-action="issue-select" data-id="${html(issue.id)}" ${index || state.marking || state.selectingWords ? 'tabindex="-1"' : ""} aria-label="${html(`定位批注 ${issue.comment_zh || issue.comment || issue.quote || ""}`.slice(0, 110))}"></button>`;
   })).join("");
 }
+
+function literatureLink(item, label) {
+  const doi = String(item?.doi || "");
+  return /^10\.\d{4,9}\/[-a-z0-9._;()/+:]{2,155}$/i.test(doi) ?
+    '<a class="literature-link" target="_blank" rel="noopener noreferrer" href="https://doi.org/' + html(encodeURI(doi)) + '">' + html(label || doi) + '</a>' : html(label || "来源待核");
+}
+
+function literatureAssessment(artifact, coverage) {
+  const r = coverage.literature;
+  if (!r) return "";
+  const file = pdfFiles().find(f=>f.id===artifact.file_id);
+  const axes = {novelty:"创新性",method:"方法合理性",inference:"结论可信度"};
+  const status = {no_terms:"未匹配到足够的主题词。可以在下次审稿时手填。",unavailable:"检索未完成，本次依据稿件审读。",
+    empty:"未找到合适的历史文献。",model_failed:"摘要对照未完成，已保留原稿评审。",unmatched:"未得到可同时定位的原稿和摘要证据。"};
+  const papers = r.records || [], comparisons = r.comparisons || [];
+  const session = activeReviewSession();
+  const rows = session?.data ? candidateRows(session) : [];
+  const trail = (r.queries || []).map(q=>q.join(" + ")).join("　/　");
+  return '<details class="method-checks literature-report" open><summary>公开文献对照 · '+papers.length+' 篇文献 · '+comparisons.length+' 项对照</summary>' +
+    '<p class="hint">Europe PMC　截至 '+html(r.until)+'　检索 '+Number(r.requests||0)+' 次 / '+Number(r.seconds||0)+' 秒'+
+    (r.failed ? '　'+Number(r.failed)+' 次未完成' : '')+'<br>'+html(trail)+'</p>'+
+    fulltextStatus(r) +
+    (status[r.status] ? '<p>'+html(status[r.status])+'</p>' : '')+
+    comparisons.map((c,i)=>{
+      const paper = papers.find(p=>p.id===c.id && p.doi===c.doi);
+      const candidate = rows.find(row=>row.public_comparison?.axis === c.axis &&
+        row.public_comparison?.doi === c.doi && row.review_pass === "literature");
+      const reserve = candidate && !candidate.recommended && !candidate.excluded &&
+        ["keep","narrow"].includes(candidate.evidence_verdict || candidate.audit_status) &&
+        ["ranking","synthesis"].includes(candidate.screening_stage);
+      const jump = '原稿 · 第 '+Number(c.page)+' 页';
+      return '<article><strong>'+html(axes[c.axis] || "学术对照")+'</strong><p>'+html(c.comparison_zh)+'</p><p><b>适用边界</b> '+html(c.boundary_zh)+'</p>'+
+        '<div class="evidence-links"><div>'+(file ? '<button type="button" class="text-button" data-action="open-pdf" data-id="'+html(file.id)+'" data-literature="'+i+'" data-page="'+Number(c.page)+'">'+jump+'</button>' : jump)+
+        '<blockquote>'+html(c.quote)+'</blockquote></div><div>'+literatureLink(c,sourceLabel(c)+" · "+c.id+" · "+(paper?.date || ""))+pmcLink(c)+
+        '<blockquote>'+html(c.abstract_quote)+'</blockquote></div></div>'+
+        (c.body_check ? '<div class="evidence-links"><div><strong>同篇正文核对 · '+(c.body_check.relation==="limits" ? "适用限制" : "补充依据")+'</strong>'+
+          html(c.body_check.section)+pmcLink(c.body_check)+'<p>'+html(c.body_check.reason_zh)+'</p><blockquote>'+html(c.body_check.quote)+'</blockquote></div></div>' : '')+
+        (reserve ? '<p><strong>复核通过但未推荐</strong>'+html(candidate.comment_zh || candidate.comment_en)+'</p>'+
+          '<button type="button" class="text-button" data-action="find-literature-candidate" data-key="'+html(candidate.key)+'">转到候选意见</button>' : '')+'</article>';
+    }).join("") +
+    (papers.length ? '<details><summary>文献题名与 DOI</summary>'+papers.map(p=>'<p><b>'+html(p.id)+'</b>　'+html(p.title)+'　'+html(p.date)+'<br>'+literatureLink(p)+'</p>').join("")+'</details>' : '')+
+    '<p class="hint">对照采用标注的文献片段，双侧引文已匹配文字。请查阅全文核实条件与优先权。未检出不代表首创，对照不会自动成为正式意见。</p></details>';
+}
+
+function literaturePicker() {
+  return '<div class="wide settings-stack" id="literature-picker" hidden>'+
+    '<label class="check"><input type="checkbox" name="literature_search"><span>检索公开文献，对照创新性、方法和结论<br>'+
+    '<small>本次允许向 Europe PMC 发送主题词和日期。自动匹配仅用预设词表，主题仍可能透露研究方向。找到文献后额外调用模型核对证据。</small></span></label>'+
+    '<fieldset class="form-grid" id="literature-fields" disabled hidden><label class="form-field">英文主题词（可选）<input name="literature_keywords" maxlength="128" placeholder="lithium sulfur, polymer, operando">'+
+    '<span class="hint">留空自动匹配。用英文逗号分隔 1–3 项，首项为主词。手填内容会用于联网查询，请勿输入稿件信息。</span></label>'+
+    '<label class="form-field">文献发表截止日<input type="date" name="literature_until" min="1900-01-01"><span class="hint">留空用今天。评估首创性时建议设为投稿前一天。</span></label>'+
+    '<label class="check wide"><input type="checkbox" name="literature_fulltext"><span>用开放全文核对实验条件与研究结果<br><small>向 PMC 开放档案发送最多两个公开文献编号，向模型补充相关正文片段。找到相符文献时最多增加一次正文核对请求，无合适正文时使用摘要。</small></span></label></fieldset></div>';
+}
+
+function linkedEvidence(issue, reader = false) {
+  const comparison = issue.public_comparison;
+  const external = comparison ? '<details><summary>公开文献对照 · '+html(comparison.id)+' · '+html(sourceLabel(comparison))+'</summary>'+literatureLink(comparison)+pmcLink(comparison)+'<p>'+html(comparison.comparison_zh)+'</p><blockquote>'+html(comparison.abstract_quote)+'</blockquote><p>'+html(comparison.boundary_zh)+'</p></details>' : "";
+  const partial = external + (issue.located_fragment ? `<p class="hint">原页仅高亮下列连续片段，请对照整句。</p><blockquote>${html(issue.located_fragment)}</blockquote>` : "");
+  const links = issue.linked_sources || [];
+  if (!links.length) return partial;
+  const file = reader ? currentPdf() : pdfFiles().find(f=>f.id === state.artifact?.file_id);
+  const labels = {continuation:"跨页续文",support:"关联原文",method:"研究方法",claim:"论文结论"};
+  return partial + '<div class="evidence-links">' + links.map((ref, index)=>{
+    const title = html(ref.label || labels[ref.kind] || "关联原文") + " · 第 " + Number(ref.page) + " 页";
+    const attrs = reader ? 'data-action="issue-select" data-id="'+html(issue.id)+'"' :
+        'data-action="open-pdf" data-id="'+html(file?.id)+'" data-key="'+html(issue.key)+'"';
+    const jump = file ? `<button type="button" class="text-button" ${attrs} data-ref="${index}" data-page="${Number(ref.page)}">${title}</button>` : title;
+    const hint = ref.navigation_only ? "定位线索 · 请核对原图" : ref.kind === "equation" ? "核对符号与正负约定" : ref.rects?.length ? "原页标记" : "对照原页";
+    return `<div>${jump}<span class="hint">${hint}</span><blockquote>${html(ref.quote)}</blockquote></div>`;
+  }).join("") + '</div>';
+}
+
+function reasoningAssessment(artifact, coverage) {
+  const items = artifact.data.issues || [];
+  const facts = coverage.fact_review;
+  const rows = facts?.early_check ? facts.items || [] : [];
+  const state = coverage.opposition;
+  if (!rows.length && !state) return "";
+  const types = {intervention:"干预比较", association:"相关性", simulation:"模拟", prediction:"预测", description:"观察描述"};
+  const outcomes = {survives:"质疑仍成立", overreach:"表述可能过强", conflict:"存在冲突", uncertain:"需核实"};
+  const jump = idx => `<button type="button" class="text-button" data-action="trace-candidate" data-key="ai:${Number(idx)}">意见 ${Number(idx)+1}</button>`;
+  const page = n => artifact.file_id && Number.isInteger(n) ? `<button type="button" class="text-button" data-action="open-pdf" data-id="${html(artifact.file_id)}" data-page="${n}">第 ${n} 页</button>` : "";
+  const table = rows.length ? `<h4>实验条件关系表</h4>
+    <p class="hint">每行对应一种检验。原文中未匹配的条件或对照用“—”表示，不代表论文没有设置。核对测量目的和分组后再判断因果关系。</p>
+    <div class="relation-scroll" tabindex="0" role="region" aria-label="实验条件关系表">
+    <table><thead><tr><th>检验与依据</th><th>对象与条件</th><th>对照</th><th>观察结果</th><th>推理边界</th></tr></thead>
+    <tbody>${rows.map(r=>`<tr><th scope="row">${html(r.purpose_zh || "实验核查")}<br>${jump(r.index)}　${page(r.page)}</th>
+      <td>${html(r.arm || r.sample_zh)}<br><small>${html(r.condition || "—")}</small></td>
+      <td>${html(r.control || "—")} ${page(r.control_page)}</td>
+      <td>${r.check_label ? '<span class="review-warning">先核实图号</span>' : html(r.observed_zh)}</td>
+      <td><strong>${html(types[r.inference] || "待定")}</strong>${html(r.limit_zh)}</td></tr>`).join("")}</tbody></table></div>` : "";
+  const records = new Map((state?.records || []).map(r=>[r.index,r]));
+  items.forEach((item,index)=>{if (item.opposition_hold) records.set(index,{index,outcome:"held",reason_zh:item.opposition_hold.reason_zh});});
+  return `<details class="method-checks reasoning-checks"><summary>实验条件与反方审稿 · ${rows.length} 项检验 · ${Number(state?.held||0)} 条移回候选</summary>
+    ${table}${state ? `<h4>反方审稿 · 已记录 ${records.size} / ${Number(state.requested)} 条</h4>
+    <p class="hint">同一模型从作者角度质疑审稿意见。两次检查一致且原文和错误原句均能定位时移回候选。单次冲突在新草稿中默认不勾选，原始推荐顺序保留。</p>
+    ${Array.from(records.values()).map(r=>{
+      const hold = items[r.index]?.opposition_hold;
+      return `<article><strong>${html(hold ? "移回候选" : outcomes[r.outcome] || "待核对")}</strong>${jump(r.index)}　${html(r.reason_zh)}
+        ${hold ? `<p>需核对的意见原句　${html(hold.false_text)}</p><blockquote>${html(hold.quote)}</blockquote>${page(hold.page)}` : ""}</article>`;
+    }).join("")}` : ""}</details>`;
+}
+function factAssessment(artifact, coverage) {
+  const check = coverage.fact_review;
+  if (!check?.requested) return "";
+  const rows = check.items || [];
+  const labels = {supports:"支持", limited:"部分支持", conflicts:"证据冲突", unclear:"尚不能判断"};
+  const readings = rows.filter(r=>r.image_page && r.detail_zh).length;
+  const pages = check.image_pages || [];
+  const pageLink = (page, title) => artifact.file_id && Number.isInteger(page) ?
+    `<button type="button" class="text-button" data-action="open-pdf" data-id="${html(artifact.file_id)}" data-page="${page}">${title} · 第 ${page} 页</button>` : "";
+  return `<details class="method-checks fact-checks"><summary>科研假设与证据 · ${rows.length} / ${Number(check.requested)} 项有原文依据 · 图表解读 ${readings} 项</summary>
+    <p class="hint">评估证据对作者主张的支持程度。仅展示已匹配原文的记录，条件保留原文单位。解读和判断来自模型，需对照原稿。${pages.length ? "本轮送复核的图页为第 "+pages.map(Number).join("、")+" 页。" : "本轮逐条复核使用文本。"}</p>
+    ${rows.map(r=>`<article>
+      <strong>${html(labels[r.relation] || "待核对")} · ${html(r.hypothesis_zh)}</strong>
+      <p>研究对象　${html(r.sample_zh)}</p>
+      <p>检验条件　${html(r.condition || "未匹配到连续原文，请核对原页")}</p>
+      <p>观察结果　${html(r.observed_zh)}</p>
+      ${r.check_label ? '<p class="hint review-warning">图表编号与本页图题未能匹配，已隐藏模型解读，请人工核图。</p>' : r.image_page ? `<p>图表解读　${html(r.detail_zh)}</p>` : ""}
+      <p>判断依据　${html(r.limit_zh)}</p>
+      <blockquote>${html(r.quote)}</blockquote>
+      <div class="actions">${pageLink(r.page,"查看依据")}${pageLink(r.image_page,"核对图表")}
+        <button type="button" class="text-button" data-action="trace-candidate" data-key="ai:${Number(r.index)}">查看对应意见</button>
+      </div></article>`).join("")}</details>`;
+}
+function reverseAssessment(artifact, coverage) {
+  const audit = coverage.reverse_check;
+  if(!audit || audit.status==="empty") return "";
+  const rows = audit.records || [], items=artifact.data.issues || [];
+  const labels = {attached:"已并入",present:"已有对应条件",selected:"已单列",held:"保留备选",gap:"未写入",unchecked:"需人工核对"};
+  const missing=(audit.unchecked || []).map(index=>({index,result:"unchecked",reason:"没有取得可验证的原句，请核对候选与推荐意见。"}));
+  const counts = "有效 "+rows.length+" / "+Number(audit.examined)+" 条 · 并入 "+Number(audit.attached||0)+" 条 · 待核对 "+(Number(audit.gaps||0)+missing.length)+" 条";
+  return `<details class="method-checks reverse-checks"><summary>定稿反查 · ${counts}</summary>
+    <p class="hint">对照原始推荐意见与备选检验条件。仅反映本次 AI 推荐时的状态，不改变个人勾选。</p>
+    ${audit.status!=="ok" ? '<p class="hint">本轮反查不完整，未确认的条件不会自动写入。</p>' : ""}
+    ${[...rows,...missing].map(r=>{
+      const from=items[r.index], target=Number.isInteger(r.target) ? items[r.target] : null;
+      if(!from) return "";
+      const jump=(id,title)=>`<button type="button" class="text-button" data-action="trace-candidate" data-key="ai:${Number(id)}">${title}</button>`;
+      return `<article><strong>${labels[r.result]||"待核对"} · 第 ${Number(from.page)} 页</strong>
+        <p>${html(from.comment_zh||from.comment_en)}</p>
+        ${r.test ? `<blockquote>${html(r.test)}</blockquote>` : ""}
+        <p class="hint">${html(r.reason)}${r.proof ? "　对应原句　"+html(r.proof):""}</p>
+        <div class="actions">${jump(r.index,"查看原候选")}${target ? jump(r.target,"查看对应意见") : ""}</div></article>`;
+    }).join("")}</details>`;
+}
+function questionAssessment(artifact, coverage) {
+  const rows = coverage.question_review?.questions;
+  if (!rows?.length) return "";
+  const count = rows.filter(q=>q.selected.length).length;
+  const gap = rows.filter(q=>!q.selected.length && q.reserve.length).length;
+  return `<details class="method-checks research-checks"><summary>研究问题 · ${count} / ${rows.length} 项有推荐意见</summary>
+    <p class="hint">初读提出待检验的问题，复核后按证据选择意见。${gap} 项有未入选的候选。没有相应意见也可能是论文已经回答了该问题。</p>
+    ${rows.map(q=>`<article>
+      <p><strong>Q${Number(q.id)} · ${html(researchAxes[q.axis] || "研究问题")}</strong>${html(q.question_zh)}</p>
+      <p class="hint">判别依据　${html(q.test_zh)}</p>
+      <div class="actions"><span class="small">${q.related.length ? "推荐 "+q.selected.length+" 条 · 备选 "+q.reserve.length+" 条" : "暂无关联意见"}</span>
+      ${q.related.length ? `<button type="button" class="text-button" data-action="question-filter" data-question="${Number(q.id)}">查看关联意见</button>` : ""}
+      </div></article>`).join("")}</details>`;
+}
+function formulaAssessment(artifact, coverage) {
+  const rows = coverage.formula_checks;
+  if (!rows?.length) return "";
+  const file = pdfFiles().find(f=>f.id===artifact.file_id);
+  return `<details class="method-checks formula-checks"><summary>本地公式核算 · ${rows.length} 项</summary>
+    <p class="hint">按原文单位独立换算。必须确认两项属于同一组别、工况与统计口径，才能用于评审。</p>
+    ${rows.map((r,j)=>`<article><p><strong>${html(r.formula)} ≈ ${html(r.calculation.value)} ${html(r.unit)}</strong>${html(r.assumption_zh)}</p>
+      <blockquote>${html(r.a.quote)}</blockquote><div class="actions">
+      ${file ? `<button type="button" class="text-button" data-action="open-pdf" data-formula="${j}" data-id="${html(file.id)}" data-page="${Number(r.a.page)}">原文 · 第 ${Number(r.a.page)} 页</button>` : ""}
+      <button type="button" class="text-button" data-action="formula-open" data-index="${j}">带入公式核查</button></div></article>`).join("")}</details>`;
+}
+function formulaModal(control) {
+  const saved = state.artifact?.data?.coverage?.formula_checks?.[control.dataset.index]?.calculation;
+  const examples = [
+    ...(saved ? [["原文数据",saved.expression,saved.bindings,saved.unit,""]] : []),
+    ["电芯比能量","Q * U / m","Q = 3000 mAh\nU = 3.6 V\nm = 45 g","Wh/kg","240"],
+    ["恒流时长","Q / I","Q = 3 mAh/cm^2\nI = 0.5 mA/cm^2","h",""],
+    ["焦耳热","I^2 * R * t","I = 2 A\nR = 25 mΩ\nt = 30 min","J",""],
+    ["相对变化","(b - a) / a","a = 4 mV\nb = 3 mV","%",""],
+    ["自定义算式","","","1",""]
+  ];
+  modal("本地公式核查", `<form id="formula-tool"><p class="hint">在本机换算单位、检查量纲并代入数值，不调用模型。示例仅供演算。</p>
+    <div class="form-grid spaced"><label class="form-field wide">算式模板<select id="formula-mode">${examples.map((r,i)=>option(String(i),r[0],"0")).join("")}</select></label>
+    ${formRow("表达式（等号右侧）","expression","","required maxlength=180",true)}
+    ${textRow("输入量（每行一个，乘法用 *，幂用 ^）","bindings","",true,"rows=3 maxlength=1200")}
+    ${formRow("目标单位","unit","","required maxlength=48")}${formRow("原文报告值（可选，同目标单位）","reported","","maxlength=64")}
+    </div><details><summary>单位与计算说明</summary>
+    <p class="hint">支持 kg、g、m、L、s、min、h、A、V、Ah、Wh、W、Ω、J、Pa、K、mol、%、1 等及常见前缀。复合单位示例为 mA/cm^2。C 表示库仑。倍率请换算为电流，温度请用 K。仅支持整数幂 −6 至 6。灵敏度为单独将输入乘 1.01 后结果的变化量。代入符合量纲不能证明物理模型正确。</p></details>
+    <div id="formula-out" class="formula-out" role="status" hidden></div>
+    ${submitRow("核算")}</form>`);
+  const form=dialog.querySelector("#formula-tool"), out=form.querySelector("#formula-out");
+  let revision=0;
+  function resetResult() { revision++; out.hidden=true; form.querySelector("[data-form-error]").hidden=true; }
+  function populate() {
+    const preset=examples[Number(form.querySelector("select").value)];
+    ["expression","bindings","unit","reported"].forEach((k,j)=>form.elements[k].value=preset[j+1]);
+    resetResult();
+  }
+  form.querySelector("select").addEventListener("change",populate);
+  form.addEventListener("input",resetResult);
+  populate();
+  form.addEventListener("submit", e=>handleForm(e,async()=>{
+    const start=revision;
+    const r=await api("/api/formula-check",{method:"POST",body:Object.fromEntries(new FormData(form))});
+    if (revision!==start) return;
+    out.innerHTML=`<strong>量纲一致　${html(r.value)} ${html(r.unit)}</strong>
+      ${r.difference!==undefined ? `<p>计算值减报告值　${html(r.difference)} ${html(r.unit)}${r.error_percent!==undefined ? "（"+html(r.error_percent)+"%）" : ""}</p>` : ""}
+      ${Object.keys(r.sensitivity).length ? '<p class="hint">各输入单独乘 1.01 时，结果变化量（'+html(r.unit)+'）</p>'+Object.entries(r.sensitivity).map(([k,v])=>html(k)+"　"+html(v)).join("　 · 　") : ""}`;
+    out.hidden=false;
+  }));
+}
+function iterationAssessment(artifact, coverage) {
+  const run = coverage.priority_review;
+  if (!run) return "";
+  const file = pdfFiles().find(f => f.id === artifact.file_id);
+  const estimates = run.estimates || [];
+  const checks = (artifact.data.issues || []).map((item,i)=>({item,i})).filter(x=>checkLabel(x.item.priority_check));
+  checks.sort((a,b)=>(a.item.recommendation_rank ?? Infinity)-(b.item.recommendation_rank ?? Infinity));
+  const location = (ref,label,attr) => {
+    const text = html(label)+" · 第 "+Number(ref.page)+" 页";
+    return file ? `<button type="button" class="text-button" data-action="open-pdf" data-id="${html(file.id)}" data-page="${Number(ref.page)}" ${attr}>${text}</button>` : text;
+  };
+  return `<details class="method-checks iteration-checks"><summary>优先级复查 · ${Number(run.checked)} / ${Number(run.considered)} 条 · 条件估算 ${estimates.length} 项</summary>
+    <p class="hint">先核对原文依据，再判断对结论的影响。${Number(run.held)} 条判断冲突，保留待核。${Number(run.reordered||0)} 条在定稿时调整了顺序。</p>
+    ${run.status !== "ok" ? '<p class="hint review-warning">部分或全部复查未通过校验。未核实的条目保留初排依据。</p>' : ""}
+    ${checks.map(({item,i})=>{
+      const c = item.priority_check;
+      const label = item.recommended && Number.isInteger(item.recommendation_rank) ? "推荐 "+(item.recommendation_rank+1) : "候选";
+      return `<article><p><strong>${label}</strong>${checkLabel(c)}</p><p>${html(c.reason_zh)}</p>
+        ${location(c,"复查依据",'data-priority="'+i+'"')}<blockquote>${html(c.quote)}</blockquote></article>`;
+    }).join("")}
+    ${estimates.length ? '<p class="hint">以下仅按原文数值和单位复算。请先确认公式、工况与归一化口径，再判断是否构成问题。</p>' : '<p class="hint">没有满足原文定位及单位校验条件的估算。</p>'}
+    ${estimates.map((row,i)=>`<article><p><strong>${row.op === "physical" ? "本地公式估算" : "条件估算"} ${i+1}</strong>${html(row.formula)} ≈ ${html(row.result)} ${html(row.unit)}</p>
+      <p>${html(row.assumption_zh)}</p>
+      ${["a","b"].map(k=>`<div>${location(row[k],k+" = "+row[k].value+" "+row[k].unit,'data-estimate="'+i+'" data-term="'+k+'"')}<blockquote>${html(row[k].quote)}</blockquote></div>`).join("")}</article>`).join("")}
+  </details>`;
+}
+function designAssessment(artifact, coverage) {
+  const run = coverage.design_review;
+  if (!run) return "";
+  const final = coverage.comparison_check;
+  const note = !final ? "" : final.status === "ok"
+    ? `<p class="hint">定稿复核了 ${Number(final.checked)} 条核心意见，${Number(final.held) + Number(coverage.balance_holds || 0)} 条移回待核区，补回 ${Number(final.retained || 0)} 条。请确认关键条件与数值。</p>`
+    : '<p class="hint">定稿对照复核未完成，请人工核对核心意见。</p>';
+  if (run.status === "model_failed") return note + '<p class="hint">实验设计与对照核查未完成，其他审读结果已保留。</p>';
+  const checks = run.checks || [];
+  const file = pdfFiles().find(f => f.id === artifact.file_id);
+  const skipped = Math.max(0, Number(run.proposed || 0) - checks.length);
+  const link = (ref, i, j) => {
+    const label = (j ? "结果或主张" : "操作与对照") + " · 第 " + Number(ref.page) + " 页";
+    return `<div>${file ? `<button type="button" class="text-button" data-action="open-pdf" data-id="${html(file.id)}" data-page="${Number(ref.page)}" data-design="${i}" data-anchor="${j}">${label}</button>` : label}<blockquote>${html(ref.quote)}</blockquote></div>`;
+  };
+  return `<details class="method-checks design-checks"><summary>实验设计与关键对照 · ${checks.length} 项</summary>
+    ${note}
+    <p class="hint">初读核查${run.sampled ? "使用了正文节选" : "覆盖了全部送审文本"}。替代解释与判别思路属于假设，请结合原图与后续复核判断。</p>
+    ${skipped ? `<p class="hint">${skipped} 项未通过双引文或字段校验，已略过。</p>` : ""}
+    ${!checks.length ? '<p class="hint">未形成可定位的对照记录，仍需人工判断。</p>' : ""}
+    ${checks.map((row,i)=>`<article>
+      <p><strong>${i+1} · ${row.status === "resolved" ? "已有对照支持" : row.status === "open" ? "初读存疑" : "证据待核"}</strong></p>
+      <p><strong>实际比较</strong> ${html(row.comparison_zh)}</p>
+      <p><strong>替代解释</strong> ${html(row.rival_zh)}</p>
+      <p><strong>判别思路</strong> ${html(row.test_zh)}</p>
+      <p><strong>结论边界</strong> ${html(row.boundary_zh)}</p>
+      <div class="evidence-links">${row.anchors.map((ref,j)=>link(ref,i,j)).join("")}</div>
+    </article>`).join("")}</details>`;
+}
+
+function methodAssessment(artifact, coverage) {
+  if (!coverage.method_checks?.length) return "";
+  const file = pdfFiles().find(f=>f.id===artifact.file_id);
+  const jump = (ref,i,j) => {
+    const title = (ref.kind==="method"?"方法":"结论")+" · 第 "+Number(ref.page)+" 页";
+    return `<div>${file ? `<button type="button" class="text-button" data-action="open-pdf" data-id="${html(file.id)}" data-page="${Number(ref.page)}" data-check="${i}" data-anchor="${j}">${title}</button>` : title}<blockquote>${html(ref.quote)}</blockquote></div>`;
+  };
+  return `<details class="method-checks"><summary>方法与结论对照 · ${coverage.method_checks.length} 项</summary>
+    <p class="hint">以下为独立初读判断。引文匹配只确认原文位置，图表数值和公式符号仍需对照原页。</p>
+    ${coverage.method_checks.map((check,i)=>`<article>
+      <p><strong>论文主张</strong> ${html(check.claim_zh)}</p>
+      <p><strong>研究方法</strong> ${html(check.method_zh)}</p>
+      <p><strong>证据边界</strong> ${html(check.limit_zh)}</p>
+      <div class="evidence-links">${check.anchors.map((ref,j)=>jump(ref,i,j)).join("")}</div>
+      ${check.anchors.length<2 ? '<p class="hint">仅有一处引文匹配，请人工核对另一处。</p>' : ""}
+    </article>`).join("")}</details>`;
+}
+
 
 function renderIssue(issue, includeJump = true) {
   const active = String(state.annotationId) === String(issue.id);
@@ -1154,7 +1578,7 @@ function renderIssue(issue, includeJump = true) {
   const status = Number(issue.page) > 0 ? `第 ${Number(issue.page)} 页${hasAnchor ? "" : " · 页级批注"}` : "未定位";
   const comment = issue.comment_zh || issue.comment || issue.comment_en;
   const english = issue.comment_en && issue.comment_en !== comment ? `<details class="issue-english"><summary>英文批注</summary><p lang="en">${html(issue.comment_en)}</p></details>` : "";
-  return `<article class="issue${active ? " active" : ""}" data-issue-id="${id}"><div class="issue-meta"><span class="status ${severity === "critical" ? "major" : severity}">${severityNames[severity]}</span><span class="small muted">${source} · ${status}</span></div>${issue.category ? `<h3>${html(issue.category)}</h3>` : ""}<p>${html(comment)}</p>${english}${issue.requires_check || issue.audit_status === "uncertain" ? `<p class="hint review-warning">${html(issue.manual_check || (issue.contradicted ? "存在反证，请先核对" : "证据待核实"))}</p>` : ""}${issue.quote ? `<blockquote>${html(issue.quote)}</blockquote>` : ""}<div class="issue-actions">${includeJump && Number(issue.page) > 0 ? `<button type="button" class="text-button" data-action="issue-select" data-id="${id}">定位</button>` : ""}${issue.artifactId ? voteControls(issue) : `<button type="button" class="text-button" data-action="issue-edit" data-id="${id}">编辑</button><button type="button" class="text-button" data-action="issue-delete" data-id="${id}">删除</button>`}</div></article>`;
+  return `<article class="issue${active ? " active" : ""}" data-issue-id="${id}"><div class="issue-meta"><span class="status ${severity === "critical" ? "major" : severity}">${severityNames[severity]}</span><span class="small muted">${source} · ${status}</span></div>${issue.reviewer ? `<small class="muted">${originLabel(issue)}</small>` : ""}${priorityLabel(issue) ? `<p class="hint">${priorityLabel(issue)}　${html(issue.priority_reason || "")}</p>` : ""}${issue.category ? `<h3>${html(issue.category)}</h3>` : ""}<p>${html(comment)}</p>${english}${screeningLine(issue)}${issue.requires_check || issue.audit_status === "uncertain" ? `<p class="hint review-warning">${html(issue.manual_check || (issue.contradicted ? "存在反证，请先核对" : "证据待核实"))}</p>` : ""}${issue.quote ? `<blockquote>${html(issue.quote)}</blockquote>` : ""}${linkedEvidence(issue,true)}<div class="issue-actions">${includeJump && Number(issue.page) > 0 ? `<button type="button" class="text-button" data-action="issue-select" data-id="${id}">定位</button>` : ""}${issue.artifactId ? voteControls(issue) : `<button type="button" class="text-button" data-action="issue-edit" data-id="${id}">编辑</button><button type="button" class="text-button" data-action="issue-delete" data-id="${id}">删除</button>`}</div></article>`;
 }
 
 function readerIssuesMarkup(file) {
@@ -1204,7 +1628,7 @@ function readerPane() {
     </section>
     <section class="panel" id="reader-issue-panel" aria-label="PDF 批注"><header class="panel-header"><h2>批注</h2>${button("页级批注", "issue-add", "plus")}</header>
       ${readerVersions().length ? `<label class="form-field reader-version">批注来源<select id="reader-review">${readerVersions().map(x=>option(x.id,artifactVersionName(x),state.readerReview)).join("")}${option("annotations","已保存的批注（含历史标记）", state.readerReview)}</select></label>` : ""}
-      <div class="reader-issue-filter"><label class="form-field">采纳状态<select id="reader-scope">${options(issueScopes,state.issueScope)}</select></label><label class="form-field">问题等级<select id="reader-issue-filter">${options({all: "全部批注", ...severityNames}, state.issueFilter)}</select></label><span class="small muted" id="reader-issue-count" role="status">${visibleIssues(file.id).length} / ${issuesForFile(file.id).length} 条</span></div>
+      <div class="reader-issue-filter"><label class="form-field">意见范围<select id="reader-scope">${options(scopeChoices(issuesForFile(file.id),state.issueScope),state.issueScope)}</select></label><label class="form-field">问题等级<select id="reader-issue-filter">${options({all: "全部批注", ...severityNames}, state.issueFilter)}</select></label><span class="small muted" id="reader-issue-count" role="status">${visibleIssues(file.id).length} / ${issuesForFile(file.id).length} 条</span></div>
       <div id="reader-issue-results">${readerIssuesMarkup(file)}</div>
     </section></div>`;
 }
@@ -1315,13 +1739,13 @@ function translationPane() {
 const reviewDepthNames = {quick: "快速审稿", standard: "标准审稿", deep: "深度审稿"};
 const depthNotes = {
   quick: "通读和汇总，适合初筛",
-  standard: "逐条查证，按需核对计算",
-  deep: "三项独立审读，再复核决策"
+  standard: "科研判断与复现检查",
+  deep: "分项审读与决策复核"
 };
 function depthPicker() {
   return `<fieldset class="depth-picker wide"><legend>审稿深度</legend><div>${Object.entries(reviewDepthNames).map(([key,label]) =>
     `<label><input type="radio" name="review_depth" value="${key}"${key === "standard" ? " checked" : ""}><strong>${label}</strong><small>${depthNotes[key]}</small></label>`).join("")}</div>
-    <p class="hint" id="depth-hint" aria-live="polite">标准模式通常需要 4–6 次模型请求。长稿、补充材料、翻译及重试会增加用量。</p></fieldset>`;
+    <p class="hint" id="depth-hint" aria-live="polite">标准模式按证据和影响筛选意见。长稿、补充材料、翻译及重试会增加用量。</p></fieldset>`;
 }
 
 function reviewProcess(artifact) {
@@ -1330,12 +1754,38 @@ function reviewProcess(artifact) {
   const plan = c.study_map, counts = c.audit_counts || {}, u = c.api_usage || {};
   const fmt = n => Number(n || 0).toLocaleString("zh-CN");
   const total = u.reported ? `${fmt(u.total)} tokens${u.reported < u.requests ? "（部分请求）" : ""}` : "未返回 token 用量";
-  const phases = {study_map:"研究结构", review_block:"正文审读", challenge_findings:"反证复核", synthesize_review:"汇总与决策", editor_check:"独立复核", summarize_support:"补充材料", summarize_revision:"版本对照", compress_review:"证据汇总", translate:"全文翻译", translate_front_matter:"摘要翻译"};
+  const phases = {check_experiments:"实验条件与核图",verify_comparisons:"因果关系与反方审稿",verify_reviewer:"意见原句复判",author_rebuttal:"作者答辩",defend_critique:"反方冲突复判",design_comparisons:"实验设计检查",verify_public_text:"同篇正文核对",check_selection:"合并复核",compare_literature:"公开文献对照",study_map:"研究结构", review_block:"正文审读", challenge_findings:"反证复核", rank_findings:"匿名排序", recheck_priority:"优先级复查", synthesize_review:"汇总与决策", editor_check:"独立复核", summarize_support:"补充材料", summarize_revision:"版本对照", compress_review:"证据汇总", translate:"全文翻译", translate_front_matter:"摘要翻译"};
   const labels = {keep:"保留", narrow:"收窄表述", duplicate:"重复", refuted:"反证排除", uncertain:"待人工判断", unassessed:"超出复核范围"};
   const breakdown = Object.entries(labels).filter(([k]) => counts[k]).map(([k,label]) => `${label} ${fmt(counts[k])}`).join("　");
+  const dual = c.dual_review;
   const adjust = c.decision_adjustment;
   return `<div class="review-process">
     <div class="review-process-line"><strong>${html(reviewDepthNames[c.review_depth])}</strong><span>${fmt(u.requests)} 次请求</span><span>${total}</span><span>工作流 ${fmt(c.workflow_seconds)} 秒</span>${c.read_cache_hit ? "<span>已复用本地解析</span>" : ""}</div>
+    ${dual ? `<details open><summary>独立双审 · 审读 ${fmt(dual.read_seconds)} 秒 · 交叉复核 ${fmt(dual.audit_seconds)} 秒</summary>
+      ${Object.entries(readerLabels).map(([name,label]) => {
+        const row = dual[name] || {};
+        return `<p class="hint"><strong>${label}</strong>　提出 ${fmt(row.proposed)} 条　引文匹配 ${fmt(row.verified)} 条　经对方复核 ${fmt(row.checked)} 条　入选 ${fmt(row.selected)} 条</p>`;
+      }).join("")}
+      <p class="hint">入选数按最终意见所用的候选来源统计。两方提出同类问题时可能仅保留一条。</p></details>` : ""}
+    ${questionAssessment(artifact,c)}
+    ${reasoningAssessment(artifact,c)}
+    ${factAssessment(artifact,c)}
+    ${reverseAssessment(artifact,c)}
+    ${formulaAssessment(artifact,c)}
+    ${screeningSummary(c)}
+    ${selectionCheck(artifact, c)}
+    ${c.split_batches ? `<p class="hint">输出过长或不完整时已拆分复核 ${fmt(c.split_batches)} 次。${c.incomplete_checks ? fmt(c.incomplete_checks)+" 条仍需人工确认。" : ""}</p>` : ""}
+    ${literatureAssessment(artifact, c)}
+    ${methodAssessment(artifact, c)}
+    ${designAssessment(artifact, c)}
+    ${iterationAssessment(artifact, c)}
+    ${c.scientific_assessment?.length ? `<details open><summary>整体科研判断 · 独立初读</summary>
+      ${c.scientific_assessment.map(s=>`<p>${html(s)}</p>`).join("")}
+      <p class="hint">${c.science_sampled ? "长稿按页节选。" : ""}此处为复核前的贡献与证据边界判断，请结合下方核查结果使用。</p></details>` : ""}
+    ${!c.literature && c.related_titles?.length ? `<details><summary>可对照的公开论文</summary><p class="hint">仅按本地题名查找。未向外部发送检索词，相关性与创新性需查阅原文。</p>
+      ${c.related_titles.map(r=>`<p><a href="https://doi.org/${html(encodeURI(r.doi))}" target="_blank" rel="noopener noreferrer">${html(r.title)}</a> · ${html(r.year)}</p>`).join("")}</details>` : ""}
+    ${c.editorial_selection && !c.screening ? `<p class="hint">匿名排序　比较 ${fmt(c.editorial_selection.assessed)} 条，保留 ${fmt(c.editorial_selection.shortlisted)} 条供定稿，最终推荐 ${fmt(c.recommended_issues)} 条。可在全部意见中查看筛选理由。</p>` : ""}
+    ${c.selection_fallback ? '<p class="hint review-warning">匿名排序未返回有效结果，已按复核证据汇总。</p>' : ""}
     ${breakdown ? `<p class="hint">候选意见复核　${breakdown}</p>` : ""}
     ${c.figure_ocr_pages?.length ? `<p class="hint">本地补读图表 · PDF 第 ${c.figure_ocr_pages.map(Number).join("、")} 页</p>` : ""}
     ${c.table_checks?.length ? `<details><summary>本地跨表与数值核查（${c.table_checks.length}）</summary><p class="hint">以下为程序按印刷行计算的线索，请核对列名、单位与样本范围。</p>${c.table_checks.map(check=>`<p class="hint">${html(check.type === "join" ? check.id+" · "+check.rows.map(row=>"p."+row.page+"　"+row.row).join(" ／ ") : "p."+check.page+" · "+(check.row_prefix || check.prefix)+" · 第 "+check.column+" 列，n="+check.n+"，均值 "+check.mean+(check.sample_sd?"，样本标准差 "+check.sample_sd:"，合计 "+check.sum))}</p>`).join("")}</details>` : ""}
@@ -1353,10 +1803,15 @@ function reviewProcess(artifact) {
 }
 
 function auditDetails(issue) {
-  if (!issue.audit_status) return "";
-  const status = issue.editor_hold ? "定稿核查存疑，需人工确认" : ({keep:"复核保留",narrow:"已收窄表述",duplicate:"与其他意见重复",uncertain:"需人工判断",unassessed:"未单独复核"})[issue.audit_status] || "核查依据";
+  if (!issue.audit_status && !issue.reviewer) return "";
+  const status = issue.editor_hold ? "定稿核查存疑，需人工确认" : ({keep:"复核保留",narrow:"已收窄表述",duplicate:"与其他意见重复",refuted:"存在反证",uncertain:"需人工判断",unassessed:"未单独复核"})[issue.audit_status] || "核查依据";
   const jump = issue.audit_page && files().some(f=>f.kind === "pdf" && f.id === state.artifact?.file_id);
-  return `<details class="review-quote"><summary>${status}</summary><p class="hint">${html(issue.audit_basis || "未获得独立核查依据，请对照原文。")}</p>
+  return `<details class="review-quote"><summary>${originLabel(issue)}${issue.reviewer ? " · " : ""}${status}${priorityLabel(issue) ? " · "+priorityLabel(issue) : ""}</summary>
+    ${screeningLine(issue)}
+    ${issue.selection_check?.reason ? `<p>合并复核　${html(issue.selection_check.reason)}</p>` : ""}
+    ${issue.alternate_anchor ? '<p class="hint">首选引文未唯一命中，已改用同页唯一匹配的备用原句。</p>' : ""}
+    ${issue.priority_reason ? `<p>筛选理由　${html(issue.priority_reason)}</p>` : ""}
+    ${issue.initial_comment_zh || issue.initial_comment_en ? `<p class="hint">初审原文</p><p>${html(issue.initial_comment_zh || "")}</p><p lang="en">${html(issue.initial_comment_en || "")}</p><p class="hint">复核依据</p>` : ""}<p class="hint">${html(issue.audit_basis || "未获得独立核查依据，请对照原文。")}</p>
     ${issue.reported_page ? `<p class="hint">原报第 ${Number(issue.reported_page)} 页，依据原句校正为第 ${Number(issue.page)} 页。</p>` : ""}
     ${issue.audit_quote ? `<blockquote>${html(issue.audit_quote)}</blockquote>` : ""}
     ${jump ? `<button class="text-button" type="button" data-action="open-pdf" data-id="${html(state.artifact.file_id)}" data-page="${Number(issue.audit_page)}">核对第 ${Number(issue.audit_page)} 页</button>` : ""}</details>`;
@@ -1412,14 +1867,14 @@ function reviewEvidence(artifact) {
   const truncated = Array.isArray(coverage?.truncated_pages) ? coverage.truncated_pages : [];
   const unverified = (artifact?.data?.issues || []).filter(issue => issue.verified === false);
   const details = coverage?.total_pages ? `<p class="notice spaced">已审读 ${Number(coverage.reviewed_pages || 0)} / ${Number(coverage.total_pages)} 页，${Number(coverage.verified_issues || 0)} 条引文已匹配到提取文本，${Number(coverage.pdf_located_issues || 0)} 条已定位到 PDF。${extracted > 0 ? `主稿共提取 ${extracted.toLocaleString("zh-CN")} 字符。` : ""}${coverage.missing_pages?.length ? `缺少文字层的页码为 ${html(coverage.missing_pages.join("、"))}。` : ""}${truncated.length ? `第 ${html(truncated.join("、"))} 页仅提取部分正文，请对照原稿核读。` : ""}${unindexed > 0 ? `${unindexed} 页超出了本次正文提取范围，需查阅原始 PDF。` : ""}</p>` : "";
-  const list = unverified.length ? `<details class="spaced"><summary class="small">待核验问题（${unverified.length}）</summary><p class="hint spaced">以下条目未匹配到可核验的原文，需对照原稿确认。</p><div class="issue-list">${unverified.map(issue => `<article class="issue"><div class="issue-meta"><span class="status minor">待核验</span>${issue.page ? `<span class="small muted">第 ${html(issue.page)} 页</span>` : ""}</div>${issue.category ? `<h3>${html(issue.category)}</h3>` : ""}<p>${html(issue.comment)}</p>${issue.quote ? `<blockquote>${html(issue.quote)}</blockquote>` : ""}${issue.request ? `<p>${html(issue.request)}</p>` : ""}</article>`).join("")}</div></details>` : "";
+  const list = unverified.length ? `<details class="spaced"><summary class="small">待核验问题（${unverified.length}）</summary><p class="hint spaced">以下条目未匹配到可核验的原文，需对照原稿确认。</p><div class="issue-list">${unverified.map(issue => `<article class="issue"><div class="issue-meta"><span class="status minor">待核验</span>${issue.page ? `<span class="small muted">第 ${html(issue.page)} 页</span>` : ""}</div>${priorityLabel(issue) ? `<p class="hint">${priorityLabel(issue)}　${html(issue.priority_reason || "")}</p>` : ""}${issue.category ? `<h3>${html(issue.category)}</h3>` : ""}<p>${html(issue.comment)}</p>${issue.quote ? `<blockquote>${html(issue.quote)}</blockquote>` : ""}${issue.request ? `<p>${html(issue.request)}</p>` : ""}</article>`).join("")}</div></details>` : "";
   return `${reviewProcess(artifact)}${details}${readingDetails(artifact)}${list}`;
 }
 
 function reportPane() {
   const versions = reviewVersions();
   const artifact = state.artifact;
-  const controls = `<div class="actions">${button("从模板生成", "create-report", "plus")}${button("运行 AI 审稿", "start-review", "spark")}${button(state.manuscript.final_review ? "记录新定稿" : "完成审稿", "complete-review", "check", "primary")}</div>`;
+  const controls = `<div class="actions">${button("从模板生成", "create-report", "plus")}${button("本地公式核查", "formula-open")}${button("运行 AI 审稿", "start-review", "spark")}${button(state.manuscript.final_review ? "记录新定稿" : "完成审稿", "complete-review", "check", "primary")}</div>`;
   if (!versions.length) return `<section class="panel"><div class="empty"><div class="empty-icon">${icon("message", 26)}</div><h3>暂无审稿意见</h3><p>从固定模板起草，也可由 AI 汇总问题，再人工修订。</p><div class="actions centered">${controls}</div></div></section>`;
   if (!artifact || String(artifact.id) !== String(state.artifactId)) return `<section class="panel"><div class="panel-body loading">正在读取审稿意见…</div></section>`;
   const edit = artifact.kind === "final_review" ? "" : button("编辑当前意见", "report-open-editor", "edit");
@@ -1531,13 +1986,16 @@ function candidateCard(issue, session) {
     <div class="candidate-flags">${issue.source === "ai" ? `<span class="status">${issue.recommended ? "AI 推荐" : "候选"}</span><small>${html(decisionLabels[issue.decision] || "待决定")}</small>` : ""}
     ${where && state.artifact.file_id && pdfFiles().some(x=>x.id===state.artifact.file_id) ? `<button type="button" class="text-button" data-action="open-pdf" data-id="${html(state.artifact.file_id)}" data-page="${Number(issue.page)}" data-key="${index}">定位原页</button>` : ""}</div>
     ${issue.excluded || issue.manual_check ? `<p class="hint review-warning">${html(issue.manual_check || (issue.contradicted ? "存在反证" : "原文引句未能唯一匹配"))} · 请先到 PDF 核实后采纳</p>` : ""}
-    <div class="review-candidate-text${session.display_language === "bilingual" ? " paired" : ""}">${comment || '<p class="hint">该语言版本待补齐。</p>'}</div>${auditDetails(issue)}${issue.quote ? `<details class="review-quote"><summary>${issue.ocr_quote ? "OCR 引文，需对照原页" : "原文证据"}</summary><blockquote>${html(issue.quote)}</blockquote>${where && files().some(file => file.id === state.artifact?.file_id && file.kind === "pdf") ? `<button type="button" class="text-button" data-action="open-pdf" data-id="${html(state.artifact.file_id)}" data-page="${Number(issue.page)}">对照 PDF 第 ${Number(issue.page)} 页</button>` : ""}</details>` : ""}</article>`;
+    <div class="review-candidate-text${session.display_language === "bilingual" ? " paired" : ""}">${comment || '<p class="hint">该语言版本待补齐。</p>'}</div>${auditDetails(issue)}${linkedEvidence(issue)}${issue.quote ? `<details class="review-quote"><summary>${issue.ocr_quote ? "OCR 引文，需对照原页" : "原文证据"}</summary><blockquote>${html(issue.quote)}</blockquote>${where && files().some(file => file.id === state.artifact?.file_id && file.kind === "pdf") ? `<button type="button" class="text-button" data-action="open-pdf" data-id="${html(state.artifact.file_id)}" data-page="${Number(issue.page)}">对照 PDF 第 ${Number(issue.page)} 页</button>` : ""}</details>` : ""}</article>`;
 }
 
 function assessmentMarkup(session) {
   const sections = session.data.overview || [];
   if (!sections.length) return '<p class="hint">此版本未生成整体评审建议。新版审稿会分项评价贡献、设计、推论与修改优先级。</p>';
-  return `<details open class="panel overview-review"><summary>整体结构化评审建议</summary><div class="assessment-grid">${sections.map(x=>
+  const priority = sections.some(x=>/首次|首创|首例|\b(?:the first (?:to|demonstration|study|report)|first[- ]ever)\b/i.test([x.zh, x.en].join(" ")));
+  return `<details open class="panel overview-review"><summary>整体结构化评审建议</summary>
+    ${priority ? '<p class="notice">评审中含优先权表述。请对照作者原话与既有研究核实，“首次”尚未经系统查新确认。</p>' : ""}
+    <div class="assessment-grid">${sections.map(x=>
     `<article><h3>${html(x.title)}</h3>${x.zh && session.display_language !== "en" ? `<p>${html(x.zh)}</p>` : ""}
     ${x.en && session.display_language !== "zh" ? `<p lang="en">${html(x.en)}</p>` : ""}
     ${x.pages?.length ? `<small class="muted">PDF 第 ${x.pages.map(Number).join("、")} 页</small>` : ""}</article>`).join("")}</div></details>`;
@@ -1551,6 +2009,23 @@ function candidateListMarkup(session) {
     (session.severity === "all" || issueSeverity(i) === session.severity));
   return matches.length ? matches.map(i=>candidateCard(i, session)).join("") : '<p class="hint">没有符合筛选条件的意见。</p>';
 }
+function questionReminders(session) {
+  const rows = candidateRows(session);
+  const represented = new Set(rows.filter(i=>session.selected.has(i.key)).map(i=>i.question_id));
+  const unseen = new Map();
+  for(const i of rows) {
+    if (!i.question_id || represented.has(i.question_id) || i.excluded || i.decision==="rejected" ||
+        i.requires_check || i.manual_check || i.contradicted || i.editor_hold || i.ocr_quote ||
+        !(i.question_gap || i.recommended || (i.verified && ["keep","narrow"].includes(i.audit_status)
+          && ["central","material"].includes(i.impact)))) continue;
+    unseen.set(i.question_id,i.research_question);
+  }
+  if(!unseen.size) return "";
+  return '<div class="actions"><span class="small">当前未勾选的问题</span>'+
+    [...unseen].sort(([a],[b])=>a-b).map(([id,title])=>
+      `<button type="button" class="text-button" data-action="question-filter" data-question="${Number(id)}" title="${html(title || "")}" aria-label="查看 Q${Number(id)} ${html(title || "")}">Q${Number(id)}</button>`
+    ).join("")+"</div>";
+}
 function reviewWorkbench(session) {
   const candidates = candidateRows(session);
   const hasSelection = session.selected.size > 0;
@@ -1558,10 +2033,11 @@ function reviewWorkbench(session) {
   const showEn = session.display_language !== "zh";
   return assessmentMarkup(session) + `<div class="review-board">
     <section class="panel review-candidates"><header class="panel-header">
-      <div><h2>候选意见</h2><p id="review-selection" class="hint" aria-live="polite">已选 ${session.selected.size} / ${candidates.length}</p></div>
+      <div><h2>候选意见</h2><p id="review-selection" class="hint" aria-live="polite">已选 ${session.selected.size} / ${candidates.length}</p>
+      <div id="review-question-reminders" aria-live="polite">${questionReminders(session)}</div></div>
       <div class="actions">${candidates.length ? `${button("恢复建议选择", "review-reset-selection")}${button("清空选择", "review-clear-selection")}` : ""}</div>
     </header>
-    <div class="reader-issue-filter"><label class="form-field">意见范围<select id="review-scope">${options({...issueScopes,selected:"已勾选"},session.scope)}</select></label><label class="form-field">问题等级<select id="review-severity">${options({all:"全部等级",...severityNames},session.severity)}</select></label></div>
+    <div class="reader-issue-filter"><label class="form-field">意见范围<select id="review-scope">${options({...scopeChoices(candidates,session.scope),selected:"已勾选"},session.scope)}</select></label><label class="form-field">问题等级<select id="review-severity">${options({all:"全部等级",...severityNames},session.severity)}</select></label></div>
     <div class="panel-body review-card-stack">${candidateListMarkup(session)}</div></section>
     <section class="panel review-config"><header class="panel-header"><h2>起草设置</h2></header><div class="panel-body">
       <form id="review-compose" class="settings-stack">
@@ -1783,11 +2259,17 @@ function wireReader(position) {
   viewport.addEventListener("scroll", () => queueReaderFrame(view), {passive: true});
   readerResize = new ResizeObserver(() => queueReaderFrame(view));
   readerResize.observe(viewport);
+  const marked = view.pages[state.page-1]?.querySelector(".linked-highlight");
+  if (marked && !state.pendingIssue) {
+    view.viewport.scrollTop = view.pages[state.page-1].offsetTop + marked.offsetTop - view.viewport.clientHeight * .3;
+    view.pin = {page: state.page, scrollTop: view.viewport.scrollTop};
+  }
   if (state.pendingIssue) {
     const target = state.readerData?.issues.find(i=>i.key===state.pendingIssue);
     state.pendingIssue = "";
     if (target) {
-      selectIssue(target, false);
+      selectIssue(target, false, target.linked_sources?.[state.pendingReference]);
+      state.pendingReference = undefined;
       const card = document.querySelector("#issue-list .issue.active");
       if (card) card.parentElement.scrollTop += card.getBoundingClientRect().top - card.parentElement.getBoundingClientRect().top;
     }
@@ -1865,6 +2347,7 @@ function activeReviewSession() {
 }
 
 function updateReviewSelection(session) {
+  document.querySelector("#review-question-reminders").innerHTML = questionReminders(session);
   document.querySelector("#review-selection").textContent = `已选 ${session.selected.size} / ${candidateRows(session).length}`;
   document.querySelector('#review-compose button[type="submit"]').disabled = session.selected.size === 0;
 }
@@ -1872,7 +2355,7 @@ function updateReviewSelection(session) {
 function resetReviewSelection(restore) {
   const session = activeReviewSession();
   if (!session?.data) return;
-  session.selected = new Set(restore ? session.data.issues.filter(issue => issue.decision === "accepted" || (issue.recommended && issue.decision !== "rejected")).map(issue => issue.key) : []);
+  session.selected = new Set(restore ? session.data.issues.filter(issue => issue.decision === "accepted" || (issue.recommended && !issue.opposition_conflict && issue.decision !== "rejected")).map(issue => issue.key) : []);
   session.dirty.add("selected");
   for (const field of document.querySelectorAll('[name="review_issue"]')) field.checked = session.selected.has(field.value);
   updateReviewSelection(session);
@@ -2652,6 +3135,7 @@ function setPage(page) {
   const view = readerView();
   const wasMarking = state.marking;
   state.page = numericPage(page);
+  state.evidenceTarget = null;
   state.annotationId = "";
   state.marking = false;
   clearWordSelection();
@@ -2663,9 +3147,10 @@ function setPage(page) {
   refreshReaderIssues(view);
 }
 
-function selectIssue(issue, fromOverlay) {
+function selectIssue(issue, fromOverlay, ref = null) {
+  state.evidenceTarget = ref ? {...ref, id:issue.id, file:state.fileId} : null;
   state.annotationId = issue.id;
-  if (Number(issue.page) && currentPdf()) state.page = numericPage(issue.page);
+  if (Number(issue.page) && currentPdf()) state.page = numericPage(ref?.page || issue.page);
   const changingMode = state.marking || state.selectingWords;
   state.marking = false;
   endWordMode();
@@ -2682,7 +3167,7 @@ function selectIssue(issue, fromOverlay) {
     }
   }
   const targetAttribute = fromOverlay ? "data-issue-id" : "data-id";
-  const target = [...document.querySelectorAll(fromOverlay ? ".issue.active" : ".overlay.active")].find(element => element.getAttribute(targetAttribute) === String(issue.id));
+  const target = ref ? view?.pages[state.page-1]?.querySelector(".linked-highlight") : [...document.querySelectorAll(fromOverlay ? ".issue.active" : ".overlay.active")].find(element => element.getAttribute(targetAttribute) === String(issue.id));
   if (target && fromOverlay) {
     const list = target.closest(".issue-list");
     if (list) {
@@ -2723,19 +3208,19 @@ async function workflowModal(mode, translationScope = "front_matter") {
   const fileLabel = file => [file.name, materialLabel(file), `${file.page_count} 页`].filter(Boolean).join(" · ");
   const translationFields = translate ? `<label class="form-field">翻译范围<select name="translation_scope">${options(translationScopeNames, translationScope)}</select></label>${formRow("译文语言", "language", "简体中文", 'required maxlength="40"')}` : "";
   const engines = {};
-  if (config.model && config.base_url && config.provider !== "codex") engines.configured = config.can_hybrid ? "DeepSeek 单独审稿 · " + config.model : "当前模型 · " + config.model;
+  if (config.model && config.base_url && config.provider !== "codex") engines.configured = config.can_hybrid ? "DeepSeek 单模型审稿 · " + config.model : "当前模型 · " + config.model;
   engines.codex = "Codex CLI 单独审稿";
-  if (config.can_hybrid) engines.hybrid = "协同审稿 · DeepSeek 初审 + Codex CLI 复核定稿";
-  const enginePicker = review ? `<label class="form-field wide">审稿引擎<select name="review_engine">${options(engines, Object.keys(engines)[0])}</select>
+  if (config.can_hybrid) engines.hybrid = "双模型审稿（可选）· DeepSeek 与 Codex CLI";
+  const enginePicker = review ? `<label class="form-field wide">审稿引擎<select name="review_engine">${options(engines, engines.configured ? "configured" : "codex")}</select>
     <span class="hint" id="engine-explanation"></span></label>
     <label class="form-field wide" id="cli-timeout" hidden>Codex CLI 单次超时（秒）<input type="number" name="cli_timeout" min="5" max="600" value="480"></label>` : "";
   const pdfOptions = `<div class="settings-stack wide" id="workflow-pdf-options">
     ${review ? '<p class="hint">合并文件会优先审读清稿。识别出的作者回复仅供核对，任务完成后可在阅读详情中查看实际页码。</p>' : ""}
     <label class="check"${config.local_ocr_available ? "" : " hidden"}><input type="checkbox" name="local_ocr"${config.local_ocr_available ? " checked" : " disabled"}><span>本地 OCR 补读扫描页、图片公式与争议图表<br><small>识别在本机完成。识别有分歧的公式不作为正文发送。</small></span></label>
     <div class="settings-stack" data-ocr-controls${config.local_ocr_available ? " hidden" : ""}>正在检测本地 OCR…</div>
-    ${review && config.supports_page_vision ? '<label class="check"><input type="checkbox" name="page_vision"><span>原页看图复核<br><small>额外发送最多 12 张主稿整页图给 DeepSeek，优先核对公式、图表和扫描页。可能含作者信息，并增加用量。</small></span></label>' : ""}
+        ${review && config.supports_page_vision ? '<label class="check"><input type="checkbox" name="page_vision"><span>原页看图复核<br><small>向 DeepSeek 发送最多 12 个不同主稿页的整页图。标准和深度单模型审稿可再发送其中最多 4 页核对图表。重试可能重复发送，图片可能含作者信息并增加用量。</small></span></label>' : ""}
   </div>`;
-  modal(`运行${name}`, `<form id="workflow-form"><p class="hint">${review ? "本次任务单独选择审稿引擎" : html(config.model)}</p><div class="form-grid spaced">${enginePicker}<label class="form-field wide">处理文件<select name="file_id">${eligible.map(file => option(file.id, fileLabel(file), defaultFile.id)).join("")}</select></label>${translationFields}${review ? `${depthPicker()}<label class="form-field">审稿模板<select id="job-template" name="template">${options(templateNames, "journal")}</select></label>${formRow("审稿意见语言", "review_language", "English", 'required maxlength="40"', !translate)}<div class="settings-stack wide" id="workflow-materials" hidden></div>` : ""}${pdfOptions}<label class="check wide"><input type="checkbox" name="allow_ai" required>我已确认期刊允许对该稿件使用所选 AI 服务。</label>${config.is_remote || review ? '<label class="check wide"><input type="checkbox" name="allow_remote" required><span id="workflow-remote-consent"></span></label>' : ""}</div>${submitRow(`开始${name}`)}</form>`);
+  modal(`运行${name}`, `<form id="workflow-form"><p class="hint">${review ? "本次任务单独选择审稿引擎" : html(config.model)}</p><div class="form-grid spaced">${enginePicker}<label class="form-field wide">处理文件<select name="file_id">${eligible.map(file => option(file.id, fileLabel(file), defaultFile.id)).join("")}</select></label>${translationFields}${review ? `${depthPicker()}<label class="form-field">审稿模板<select id="job-template" name="template">${options(templateNames, "journal")}</select></label>${formRow("审稿意见语言", "review_language", "English", 'required maxlength="40"', !translate)}<div class="settings-stack wide" id="workflow-materials" hidden></div>` : ""}${pdfOptions}${review ? literaturePicker() : ""}<label class="check wide"><input type="checkbox" name="allow_ai" required>我已确认期刊允许对该稿件使用所选 AI 服务。</label>${config.is_remote || review ? '<label class="check wide"><input type="checkbox" name="allow_remote" required><span id="workflow-remote-consent"></span></label>' : ""}</div>${submitRow(`开始${name}`)}</form>`);
   const form = dialog.querySelector("form");
   const choice = form.elements.file_id;
   const materials = form.querySelector("#workflow-materials");
@@ -2750,11 +3235,21 @@ async function workflowModal(mode, translationScope = "front_matter") {
     input.disabled = !remote;
     input.required = remote;
     if (review) {
+      const depth = form.elements.review_depth.value;
+      const search = form.elements.literature_search;
+      const enabled = depth !== "quick" && (engine !== "configured" || config.can_hybrid);
+      if (!enabled) search.checked = false;
+      form.querySelector("#literature-picker").hidden = search.disabled = !enabled;
+      const limits = form.querySelector("#literature-fields");
+      limits.hidden = limits.disabled = !search.checked;
+      const solo = {quick:"快速模式通常需要 2–3 次请求，复核并入汇总。", standard:"官方 DeepSeek 或 Codex CLI 单模型独立检查科研判断、技术细节和复现条件，再核对证据和排序。适用稿件增加实验设计和定稿对照核查，通常 10–16 次请求。", deep:"深度模式分别核查研究设计、数学和结果，增加定稿复核，通常 13–19 次请求。"};
+      const dual = {quick:"快速双审省略研究结构规划，保留交叉复核。",standard:"标准双审包含规划、独立审读、双向复核、匿名排序和定稿。",deep:"深度双审增加定量与方法审读及定稿核查。"};
+      form.querySelector("#depth-hint").textContent = (engine === "hybrid" ? dual[depth] : solo[depth]) + "长稿、补充材料、翻译及重试会增加用量。";
       form.querySelector("#cli-timeout").hidden = engine === "configured";
       form.querySelector("#engine-explanation").textContent = ({
-        configured: "本次仅使用已配置的模型。",
+        configured: "本次仅使用已配置的模型，无需 Codex CLI。",
         codex: "使用本机已登录的 Codex CLI，将文本发送至 Codex。无需 DeepSeek 密钥。",
-        hybrid: "DeepSeek 负责规划和初审，Codex CLI 负责反证核查与定稿。两者均接收稿件文本。"
+        hybrid: "DeepSeek 与 Codex CLI 各自审读正文，再交换候选意见和证据，最后由 Codex CLI 合并定稿。两端均接收所选材料的相关文本。"
       })[engine] + (translate ? " 翻译使用" + (engine === "codex" ? " Codex CLI。" : "当前配置的模型。") : "");
       if (form.elements.page_vision) {
         form.elements.page_vision.closest("label").hidden = engine === "codex";
@@ -2768,7 +3263,10 @@ async function workflowModal(mode, translationScope = "front_matter") {
     const extra = form.elements.page_vision?.checked ? "，并将最多 12 张主稿整页图发送至官方 DeepSeek" : "";
     const scope = form.elements.local_ocr?.checked ? "和本地 OCR 转写" : "";
     const service = engine === "hybrid" ? "官方 DeepSeek 和 Codex CLI" : engine === "codex" ? "Codex CLI" : config.model;
-    remoteConsent.textContent = `我同意将 ${names} 的本次处理所需文本${scope}发送到 ${service}${extra}。`;
+    const searchNote = form.elements.literature_search?.checked ? "允许按上述设置向 Europe PMC 查询，并向所选模型发送相关文献摘要。" : "";
+    const fullNote = form.elements.literature_search?.checked && form.elements.literature_fulltext?.checked ? "允许按公开编号读取 PMC 全文并发送节选。" : "";
+    remoteConsent.textContent = searchNote + fullNote + `我同意将 ${names} 的本次处理所需文本${scope}发送到 ${service}${extra}。` +
+      (engine === "hybrid" ? "同意两端互相核查本次生成的意见及证据。" : "");
     input.checked = false;
   }
 
@@ -2792,11 +3290,11 @@ async function workflowModal(mode, translationScope = "front_matter") {
 
   for (const input of form.querySelectorAll('[name="review_depth"]')) {
     input.addEventListener("change", () => {
-      form.querySelector("#depth-hint").textContent = ({quick:"快速模式通常需要 2–3 次请求，复核并入汇总。", standard:"标准模式通常需要 4–6 次请求，先核查候选意见再推荐。", deep:"深度模式通常需要 7–12 次请求，分别核查研究设计、数学和结果。"}[input.value]) + "长稿、补充材料、翻译及重试会增加用量。";
       updateConsent();
     });
   }
   form.elements.review_engine?.addEventListener("change", updateConsent);
+  form.querySelector("#literature-picker")?.addEventListener("input", updateConsent);
   choice.addEventListener("change", updateReviewMaterials);
   materials?.addEventListener("change", updateConsent);
   form.querySelector("#workflow-pdf-options").addEventListener("change", updateConsent);
@@ -2814,6 +3312,8 @@ async function workflowModal(mode, translationScope = "front_matter") {
     const body = {...fields, mode, allow_ai: Boolean(fields.allow_ai), allow_remote: Boolean(fields.allow_remote),
       local_ocr: Boolean(fields.local_ocr), page_vision: Boolean(fields.page_vision)};
     if (review) {
+      body.literature_search = Boolean(fields.literature_search);
+      body.literature_fulltext = body.literature_search && Boolean(fields.literature_fulltext);
       body.compare_previous = Boolean(fields.compare_previous);
       body.context_file_ids = context;
     }
@@ -2984,10 +3484,51 @@ const actionHandlers = {
   "edit-metadata": () => metadataModal(),
   "extract-metadata": () => metadataModal(true),
   "add-files": () => importModal(true),
+  "formula-open": formulaModal,
+  "trace-candidate": control => {
+    const session=activeReviewSession(), stack=document.querySelector(".review-card-stack");
+    if(!stack || !session?.data) return;
+    session.scope=document.querySelector("#review-scope").value="all";
+    session.severity=document.querySelector("#review-severity").value="all";
+    stack.innerHTML=candidateListMarkup(session);
+    const field=[...stack.querySelectorAll('[name="review_issue"]')].find(i=>i.value===control.dataset.key);
+    field?.closest("article")?.scrollIntoView({block:"center"});
+    field?.focus({preventScroll:true});
+  },
+  "question-filter": control => {
+    const select=document.querySelector("#review-scope"), session=activeReviewSession();
+    if(!session || !select) return;
+    session.scope=select.value="question-"+control.dataset.question;
+    session.severity=document.querySelector("#review-severity").value="all";
+    const stack=document.querySelector(".review-card-stack");
+    stack.innerHTML=candidateListMarkup(session);
+    stack.scrollTop=0;
+    select.scrollIntoView({block:"center"});
+  },
   "candidate-vote": voteCandidate,
+  "find-literature-candidate": control => {
+    const session = activeReviewSession();
+    const stack = document.querySelector(".review-card-stack");
+    if (!stack || !session?.data) return;
+    session.scope = document.querySelector("#review-scope").value = "literature";
+    session.severity = document.querySelector("#review-severity").value = "all";
+    stack.innerHTML = candidateListMarkup(session);
+    const input = [...stack.querySelectorAll('[name="review_issue"]')].find(el=>el.value === control.dataset.key);
+    input?.closest("article")?.scrollIntoView({block:"center"});
+    input?.focus({preventScroll:true});
+  },
   "open-pdf": control => {
     state.fileId = control.dataset.id; state.pdfExplicit = true; state.page = Number(control.dataset.page) || 1;
     state.annotationId = ""; state.pendingIssue = control.dataset.key || "";
+    state.pendingReference = control.dataset.ref;
+    const coverage = state.artifact?.data?.coverage;
+    const ref = coverage?.literature?.comparisons?.[control.dataset.literature]
+      || coverage?.formula_checks?.[control.dataset.formula]?.a
+      || coverage?.priority_review?.estimates?.[control.dataset.estimate]?.[control.dataset.term]
+      || state.artifact?.data?.issues?.[control.dataset.priority]?.priority_check
+      || coverage?.design_review?.checks?.[control.dataset.design]?.anchors?.[control.dataset.anchor]
+      || coverage?.method_checks?.[control.dataset.check]?.anchors?.[control.dataset.anchor];
+    state.evidenceTarget = ref ? {...ref,id:"",file:state.fileId} : null;
     if (state.pendingIssue) { state.issueScope = "all"; state.issueFilter = "all"; }
     const session = activeReviewSession();
     if (session) {
@@ -3070,7 +3611,7 @@ document.addEventListener("click", async event => {
     if (["issue-select", "issue-edit", "issue-delete"].includes(action)) {
       const issue = issuesForFile(state.fileId).find(item => String(item.id) === control.dataset.id);
       if (!issue) return;
-      if (action === "issue-select") selectIssue(issue, control.classList.contains("overlay"));
+      if (action === "issue-select") selectIssue(issue, control.classList.contains("overlay"), issue.linked_sources?.[control.dataset.ref]);
       else if (action === "issue-edit") issueModal(issue);
       else confirmDeleteIssue(issue);
     } else if (actionHandlers[action]) await actionHandlers[action](control);

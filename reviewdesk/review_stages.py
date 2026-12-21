@@ -1,13 +1,16 @@
 """Structured, general-purpose review. No access to the manuscript library or personal history."""
 from collections import Counter
+from . import review_design
 from decimal import Decimal
 from threading import Lock
 import re
 
-from . import review_context, review_evidence
+from . import review_context, review_evidence, review_discovery, review_links
 
 DEPTHS = {"quick", "standard", "deep"}
 PASSES = {
+    "replication": "Check the concrete steps required to reproduce and interpret the result.",
+    "science": "Assess the central claim independently of the technical review.",
     "integrated": "Check design, methods, equations, numerical results, tables, alternatives and strength of conclusions together.",
     "methods": "Focus on study design, identification, independence, comparison fairness, reproducibility and alternative explanations.",
     "quantitative": "Independently work through equations and numerical claims. Check units, derivatives, signs, boundary conditions, "
@@ -89,13 +92,11 @@ class Usage:
     def __init__(self):
         self.lock = Lock()
         self.tasks = {}
-        self.providers = {}
 
     def record(self, task, usage, seconds, provider=None):
         with self.lock:
-            row = self.tasks.setdefault(task, Counter())
-            if provider:
-                self.providers[task] = provider
+            # A stage may run on both providers at the same time.
+            row = self.tasks.setdefault((task, provider), Counter())
             row["requests"] += 1
             row["request_ms"] += round(seconds * 1000)
             if not isinstance(usage, dict):
@@ -121,12 +122,15 @@ class Usage:
     def summary(self):
         with self.lock:
             totals = Counter()
-            for row in self.tasks.values():
+            by_provider, stages, breakdown = {}, {}, {}
+            for (task, provider), row in self.tasks.items():
                 totals.update(row)
-            by_provider = {}
-            for task, provider in self.providers.items():
-                by_provider.setdefault(provider, Counter()).update(self.tasks[task])
-            return {**totals, "stages": {name: dict(row) for name, row in self.tasks.items()},
+                stages.setdefault(task, Counter()).update(row)
+                if provider:
+                    by_provider.setdefault(provider, Counter()).update(row)
+                    breakdown.setdefault(task, {})[provider] = dict(row)
+            return {**totals, "stages": {name: dict(row) for name, row in stages.items()},
+                    "stage_providers": breakdown,
                     "providers": {k: dict(v) for k, v in by_provider.items()}}
 
 
@@ -141,6 +145,8 @@ def _numbers(raw, allowed, limit=12):
 
 
 def outline(client, call, source, roles, large):
+    from . import research_questions
+    solo = large and getattr(client, "extended", False) and not getattr(client, "hybrid", False)
     # A compact index for long submissions, not a substitute for reviewing every block.
     limit = 38000 if large else 5200
     pages = list(source)
@@ -161,9 +167,15 @@ def outline(client, call, source, roles, large):
         "design, main_claim, assumptions (each a short Chinese string <= 100 characters). Distinguish claims from "
         "measured results. Do not review or infer missing information yet. Provide priority_pages, a ranked array "
         "of up to 12 integer PDF page numbers to visually check consequential equations, method and result tables "
-        "and key figures. Prefer actual content over references to figures. Never invent numbers.",
-    }, lambda d: bool(_str(d.get("objective")) and _str(d.get("main_claim"))), max_tokens=1100)
-    return {**{k: _str(result.get(k), 180) for k in ("objective", "design", "main_claim", "assumptions")},
+        "and key figures. Prefer actual content over references to figures. Never invent numbers."
+        + (review_discovery.PLAN if large else "") + (research_questions.PLAN if solo else ""),
+    }, lambda d: bool(_str(d.get("objective")) and _str(d.get("main_claim"))),
+        max_tokens=2250 if solo else 1550 if large else 1100)
+    questions = result.get("replication_questions")
+    questions = [_str(q, 160) for q in questions if _str(q)][:5] if large and isinstance(questions, list) else []
+    research = research_questions.parse(result.get("research_questions"), chosen) if solo else []
+    return {**({"research_questions": research} if research else {}),
+            "replication_questions": questions, **{k: _str(result.get(k), 180) for k in ("objective", "design", "main_claim", "assumptions")},
             "article_type": result.get("article_type") if result.get("article_type") in ("review","experiment","theory") else "other",
             "priority_pages": _numbers(result.get("priority_pages"), source), "preview_pages": chosen}
 
@@ -183,16 +195,21 @@ def _groups(evidence, size):
         yield evidence[offset:offset+size]
 
 
-def audit(client, call, issues, evidence, source, roles, replies, plan, coverage, depth, progress, supporting, large):
+def audit(client, call, issues, evidence, source, roles, replies, plan, coverage, depth, progress, supporting, large,
+          *, cross=False):
     """Challenge every eligible finding. Incomplete verdicts remain visible for manual review."""
     known = {e["index"] for e in evidence}
     for i, item in enumerate(issues):
-        if item["verified"]:
+        if item["verified"] and (not cross or i in known):
             item["audit_status"] = "unassessed"
     if not evidence:
         return
     checked_pages, response_pages = set(), set()
-    size = (9 if depth == "deep" else 12) if large else 4
+    size = 9 if large else 4
+    # Predictable output sizes. Avoid putting twelve long bilingual corrections
+    # in the first request and leaving only one or two checks in the second.
+    groups = (len(evidence) + size - 1) // size
+    size = (len(evidence) + groups - 1) // groups
     for group in _groups(evidence, size):
         ids = {it["index"] for it in group}
         progress(f"逐条核查依据与反证（{len(group)} 条）")
@@ -200,6 +217,7 @@ def audit(client, call, issues, evidence, source, roles, replies, plan, coverage
         refs = []
         for e in group:
             n = e["page"]
+            checked_pages.update(ref["page"] for ref in e.get("linked_sources", []))
             refs.append({**e, "context": _nearby(source[n], e["quote"], 1200 if large else 420),
                          "role": roles[n]})
         for entry in leads:
@@ -213,8 +231,16 @@ def audit(client, call, issues, evidence, source, roles, replies, plan, coverage
             "supplements": supporting or [],
             "instruction": "Take the author's strongest defensible position. Independently check each finding against "
             "its text and any leads, including same-page context, late methods, appendix and other_candidates. "
+            "Check whether the specific quoted observation and surrounding or cross-page text support the "
+            "proposed question. If the anchor is unrelated, mark uncertain. "
             "A lead may apply to several indices (also_for). A response or synopsis is not proof of a correction. "
             "Check units, numeric comparisons, sign and order with explicit arithmetic where possible. "
+            "If the paper discloses a limitation, consider whether the conclusion still exceeds it. "
+            "For alternative explanations, distinguish an unproven mechanism from a disproven one. "
+            "Keep material, article-specific concerns even when rephrasing is needed. "
+            "Check claims of missing controls one arm at a time, including synonyms and combinations. "
+            "If any component is reported, narrow the claim to the untested comparison. Distinguish a change "
+            "from an absolute value, a hypothesis from a demonstrated effect and equivalent inequalities. "
             "Differentiate no evidence, limited evidence and contrary evidence. Treat a conflict in printed notation "
             "as a clarification unless verified as an implementation error. Never infer absence just from excerpts. "
             "Return JSON checks, exactly one object per finding with index (original integer), verdict "
@@ -223,9 +249,23 @@ def audit(client, call, issues, evidence, source, roles, replies, plan, coverage
             "(exact continuous source words, 10-120 characters, required to refute). "
             "For narrow, supply corrected comment_en and comment_zh retaining the original concern but removing unsupported "
             "clauses. A narrower, supported concern is preferable to an exaggerated claim. Do not invent new issues. "
-            + PRECISION,
+            + PRECISION + (review_discovery.AUDIT if large else ""),
         }
         if large:
+            payload["instruction"] += review_links.CHECK
+            if any(issues[i].get("design_check") for i in ids):
+                payload["instruction"] += review_design.CHECK
+            payload["instruction"] += (
+                " A duplicate must be resolved by the same evidence or control. Keep two independent "
+                "questions about one claim when answering one would not resolve the other. If only an "
+                "overstatement fails, preserve the residual scientific test with a narrow verdict.")
+            if any(item.get("public_comparison") for item in refs):
+                from . import literature
+                payload["instruction"] += literature.CAUTION
+            payload["instruction"] += (
+                " Keep basis_zh under 65 Chinese characters. For a narrowed question preserve "
+                "the contested choice and scientific effect, in <=100 Chinese characters and "
+                "<=50 English words. Avoid changing a validity question into a request for settings.")
             payload["printed_table_checks"] = coverage.get("table_checks", [])
             payload["figure_clues"] = coverage.get("figure_clues", [])
             for r in refs:
@@ -233,12 +273,36 @@ def audit(client, call, issues, evidence, source, roles, replies, plan, coverage
         payload["instruction"] += review_evidence.RULES + (
             " For each finding identify strongest contrary evidence before deciding. Withhold unsupported "
             "negative claims as uncertain. Merge issues sharing the same mechanism, not independent errors.")
+        if any(r.get("unverified_image") for r in refs):
+            payload["instruction"] += (
+                " For unverified_image, the panel could not be bound to its caption. Disregard all "
+                "visual interpretations. Keep only independently supported text claims. If an inference "
+                "depends on reading that plot, mark uncertain or narrow to what the text alone establishes.")
+        if any(r.get("experiment") for r in refs):
+            payload["instruction"] += (
+                " Check the experiment records against the actual words before deciding. They are fallible "
+                "hypotheses, not independent facts. Distinguish controls, time points, specimen and normalization. "
+                "If a figure appears to answer an absence claim, narrow to the remaining uncertainty. "
+                "Check what is manipulated, what co-varies and whether a competing mechanism could "
+                "explain the effect. Distinguish a possible explanation from a demonstrated cause. "
+                "Treat a conflict based only on a plot reading as uncertain. Never refute from it alone.")
+        if cross:
+            payload["instruction"] += (
+                " You are checking an independent reader's draft. Challenge the claim rather than its wording. "
+                "Preserve substantial, independently grounded concerns even if they only require a narrower scope. "
+                "If an author acknowledges a limitation, assess its consequence for the claimed result. "
+                "Do not mark a distinct concern as duplicate for merely addressing the same section. "
+                "Use exact text and its physical page, never invent an offset or treat a retrieval hit as proof.")
+
         def valid(data):
             rows = data.get("checks")
             return isinstance(rows, list) and {row["index"] for row in rows if isinstance(row, dict)
                     and type(row.get("index")) is int} >= ids
 
         result = call(client, payload, valid, max_tokens=3800)
+        for key in ("split_batches", "incomplete_checks"):
+            if result.get(key):
+                coverage[key] = coverage.get(key, 0) + result[key]
         seen = set()
         for row in result["checks"]:
             idx = row.get("index") if isinstance(row, dict) else None
@@ -273,6 +337,8 @@ def audit(client, call, issues, evidence, source, roles, replies, plan, coverage
             elif verdict != "keep":
                 verdict = "uncertain"
             target.update(audit_status=verdict, audit_basis=_str(row.get("basis_zh")))
+            if cross:
+                target["checked_by"] = client.provider
     coverage["cross_check_pages"] = sorted(checked_pages)
     coverage["response_excerpt_pages"] = sorted(response_pages)
     coverage["audit_counts"] = dict(Counter(i["audit_status"] for i in issues if i.get("audit_status")))
@@ -308,7 +374,12 @@ def guard_decision(reply, chosen, coverage, editor=None):
     original = reply["recommendation"]
     major = any(i["severity"] == "major" and i["kind"] == "core" for i in chosen)
     replacement, zh, en = None, "", ""
-    if editor and editor.get("hold_indices"):
+    if coverage.get("comparison_check", {}).get("held") or coverage.get("balance_holds"):
+        # Do not repeat a potentially false allegation in the original rationale or overview.
+        replacement, zh, en = ("undecided", "核心意见有事实依据待核查，请核对原文后决定。",
+                                "Check flagged premises against the manuscript before deciding.")
+        reply = {**reply, "overview": {}, "confidential_comments": ""}
+    elif editor and editor.get("hold_indices"):
         replacement, zh, en = "undecided", "定稿核查发现存疑表述，已移回候选区，请人工确认。", "Some final claims require manual verification."
     elif not chosen and original in {"reject", "major_revision"}:
         replacement, zh, en = "undecided", "没有保留支持负面决定的关键意见。", "No retained finding supports this decision."

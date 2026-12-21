@@ -1,6 +1,6 @@
 # ReviewDesk Windows 桌面版
 
-[下载 v0.3.0 安装包](https://github.com/orDrink/reviewdesk/releases/download/v0.3.0/ReviewDesk-Setup.exe) · [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.3.0/ReviewDesk-Setup.sha256) · [发行说明](https://github.com/orDrink/reviewdesk/releases/tag/v0.3.0)
+[下载 v0.15.0 安装包](https://github.com/orDrink/reviewdesk/releases/download/v0.15.0/ReviewDesk-Setup.exe) · [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.15.0/ReviewDesk-Setup.sha256) · [发行说明](https://github.com/orDrink/reviewdesk/releases/tag/v0.15.0)
 
 ## 安装和打开
 
@@ -14,7 +14,7 @@
 
 ## 校验下载
 
-在安装包所在文件夹打开 PowerShell，运行以下命令。结果应与发行页的校验文件一致。 [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.3.0/ReviewDesk-Setup.sha256)
+在安装包所在文件夹打开 PowerShell，运行以下命令。结果应与发行页的校验文件一致。 [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.15.0/ReviewDesk-Setup.sha256)
 
 ```powershell
 Get-FileHash -Algorithm SHA256 -LiteralPath .\ReviewDesk-Setup.exe
@@ -26,7 +26,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\ReviewDesk-Setup.exe
 
 *示例演示从旧版升级。建议首先保存草稿，在「稿件库与备份」下载备份，再确认安装。*
 
-从 v0.1.2 或更早版本升级时，请先关闭 ReviewDesk，再手动运行 v0.3.0 安装程序。程序文件与稿件库分开存放，升级后可继续使用原有稿件库。 [v0.3.0 安装包](https://github.com/orDrink/reviewdesk/releases/download/v0.3.0/ReviewDesk-Setup.exe)
+从 v0.1.2 或更早版本升级时，请先关闭 ReviewDesk，再手动运行 v0.15.0 安装程序。程序文件与稿件库分开存放，升级后可继续使用原有稿件库。 [v0.15.0 安装包](https://github.com/orDrink/reviewdesk/releases/download/v0.15.0/ReviewDesk-Setup.exe)
 
 使用 v0.1.3 或更高版本的 Windows 安装版时，可前往 **模型与设置 → 软件更新** 检查版本并查看下载进度。默认在每次启动时检查新版本，发现新版后自动下载更新包，可在同一处关闭这两项设置。应用通过 HTTPS 请求 ReviewDesk 的 GitHub Release，校验安装包大小和 SHA-256 后才显示 **退出并安装**。
 
@@ -55,4 +55,4 @@ Start-Process -FilePath $app -ArgumentList '--restore', '"D:\备份\reviewdesk.z
 
 ## 许可与对应源码
 
-ReviewDesk 软件以 GNU Affero 通用公共许可证第 3 版发布。发行材料提供 v0.3.0 项目源码和构建脚本，以及 PyMuPDF 1.28.2 和 MuPDF 1.28.2 的对应源码链接。 [许可证全文](../LICENSE) · [源码下载](../README.md#许可与对应源码)
+ReviewDesk 软件以 GNU Affero 通用公共许可证第 3 版发布。发行材料提供 v0.15.0 项目源码和构建脚本，以及 PyMuPDF 1.28.2 和 MuPDF 1.28.2 的对应源码链接。 [许可证全文](../LICENSE) · [源码下载](../README.md#许可与对应源码)

@@ -1,6 +1,33 @@
 """Physical-page selection for submission bundles and bounded cross-page evidence lookup."""
 from collections import Counter
 import re
+import unicodedata
+
+# Narrow evidence reranking to numeric values and compound labels.
+
+_QUANTITY = re.compile(r"(?<![\w.])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:\s*%)?(?![\w.]\d)")
+_ABBR = re.compile(r"\b[A-Z]{2,8}\b")
+_EXPLICIT = re.compile(r"(?i)\b(?:table|fig(?:ure)?\.?|eq(?:uation)?\.?)\s*[A-Z]?\d+\b|[图表]\s*\d+")
+
+
+def _anchors(text):
+    text = unicodedata.normalize('NFKC', text)
+    numbers = {m[0].replace(',', '').replace(' ', '') for m in _QUANTITY.finditer(text)}
+    numbers = {n for n in numbers if '.' in n or '%' in n or len(n) >= 3}
+    labels = {re.sub(r'[.\s]+', '', m[0].lower()) for m in _EXPLICIT.finditer(text)}
+    return numbers, labels, set(_ABBR.findall(text))
+
+
+def _extra(query, passage):
+    nums, labels, acronyms = query
+    values, refs, codes = passage
+    overlap = nums & values
+    # Several independent coincident anchors deserve priority.
+    specific = sum(2 if '%' in n or '.' in n else 1 for n in overlap)
+    table = bool(labels & refs)
+    score = 1.5 * specific + 3.0 * table + 1.2 * max(0, len(acronyms & codes)-1)
+    strong = (specific >= 2 or table or bool(overlap and acronyms & codes))
+    return score, strong
 
 
 def _duplicate(marked, clean):
@@ -101,6 +128,7 @@ def cross_checks(evidence, source, replies, *, roles=None, budget=20000):
     roles = roles or {}
     passages = list(_passages(source)) + list(_passages(replies))
     freq = Counter(term for _, _, _, words in passages for term in words)
+    anchors = {}
     groups = []
     for item in sorted(evidence, key=lambda x: not _ABSENCE.search(x["comment"])):
         comment = item["comment"]
@@ -108,10 +136,17 @@ def cross_checks(evidence, source, replies, *, roles=None, budget=20000):
         words = _keywords(comment)
         matches = []
         selected = []
+        query = _anchors(comment)
+        use_anchors = query[0] or query[1] or len(query[2]) >= 2
         for n, text, found, tokens in passages:
             hits = topics & found
             shared = words & tokens
-            if not hits and len(shared) < 2:
+            bonus, strong = 0, False
+            if use_anchors:
+                if text not in anchors:
+                    anchors[text] = _anchors(text)
+                bonus, strong = _extra(query, anchors[text])
+            if not hits and len(shared) < 2 and not (strong and (shared or query[2] & anchors[text][2])):
                 continue
             # Favor passages that actually name the measurements over generic discussion.
             score = 3 * len(hits) + sum(1 / freq[word] ** .5 for word in sorted(shared))
@@ -120,7 +155,7 @@ def cross_checks(evidence, source, replies, *, roles=None, budget=20000):
                 score += .4
             if hits and roles.get(n) in {"clean", "main", "marked"}:
                 score += .75
-            matches.append((score, n, text, hits))
+            matches.append((score + bonus, n, text, hits))
         used_pages, matched = set(), set()
         response_seen = False
         for score, n, text, hits in sorted(matches, key=lambda m: (m[1] in replies, -m[0])):

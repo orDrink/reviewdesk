@@ -314,6 +314,34 @@ def _quote_boxes(selected, words, phrase):
         plain = re.sub(r"(?<=[\w)])\^\{([+−–-]?\d{1,3})\}", r"\1", phrase)
         if plain != phrase:
             boxes = _locate_words(words, plain)
+    if not boxes and len(phrase) >= 18:
+        # A quote selected from a caption often ends at punctuation or the first
+        # half of its final word. Keep every number and compare complete words.
+        plain = phrase.rstrip(".,:;!?，。；：")
+        if plain != phrase:
+            boxes = _locate_words(words, plain)
+    return _word_rects(selected, boxes)
+
+
+def _quote_fragment(selected, words, phrase):
+    """Offer a visible locator for an already verified quote, never evidence for its validity."""
+    tokens = phrase.split()
+    if len(tokens) < 8 or len(phrase) > 550:
+        return "", []
+    # Limit searches to either edge. A reliable prose span often survives
+    # when the other end is joined to a superscript citation or a fraction.
+    for length in range(min(15, len(tokens)-1), 6, -1):
+        for subset in (tokens[:length], tokens[-length:]):
+            span = " ".join(subset)
+            if len(span) < 32 or sum(c.isalpha() for c in span) < 22 or phrase.count(span) != 1:
+                continue
+            boxes = _locate_words(words, span)
+            if boxes:
+                return span, _word_rects(selected, boxes)
+    return "", []
+
+
+def _word_rects(selected, boxes):
     line_boxes = {}
     for word in boxes:
         key = (word[5], word[6])
@@ -321,6 +349,34 @@ def _quote_boxes(selected, words, phrase):
         line_boxes[key] = (line_boxes[key] | box) if key in line_boxes else box
     rectangles = [_normalize_box(selected, box) for box in line_boxes.values()]
     return [box for box in rectangles[:60] if box[0] < box[2] and box[1] < box[3]]
+
+
+def _reference_boxes(selected, words, item):
+    """Locate the source span, or a unique printed object label, never inferred pixels."""
+    phrase = _quote_text(item.get("quote") or "")
+    if 5 <= len(phrase) <= 550:
+        boxes = _quote_boxes(selected, words, phrase)
+        if boxes:
+            return boxes
+    kind = item.get("kind")
+    label = (item.get("label") or "").split()
+    if kind not in ("figure", "table", "equation") or len(label) != 2:
+        return []
+    number = re.escape(label[-1].casefold())
+    if kind == "equation":
+        hits = [w for w, value in words if re.fullmatch(r"\(" + number + r"\)[.,;]?", value)]
+        return _word_rects(selected, hits) if len(hits) == 1 else []
+    prefix = r"(?:fig(?:ure)?\.?|图)" if kind == "figure" else r"(?:table|表)"
+    pattern = re.compile(prefix + number + r"[.:：]?")
+    hits = []
+    for idx, (w, value) in enumerate(words):
+        if pattern.fullmatch(value):
+            hits.append([w])
+        elif idx+1 < len(words) and re.fullmatch(prefix, value):
+            w2, value2 = words[idx+1]
+            if w[5:7] == w2[5:7] and pattern.fullmatch(value+value2):
+                hits.append([w, w2])
+    return _word_rects(selected, hits[0]) if len(hits) == 1 else []
 
 
 def _normalize_box(page, rectangle):
@@ -1053,6 +1109,11 @@ class Storage:
             selected = self._pdf_page(document, page)
             return _quote_boxes(selected, _page_words(selected), phrase)
 
+    def locate_fragment(self, file_id, page, quote):
+        with self._pdf(file_id) as document:
+            selected = self._pdf_page(document, page)
+            return _quote_fragment(selected, _page_words(selected), _quote_text(quote))
+
     def locate_candidates(self, file_id, items):
         """One PDF open for historical candidates, reusing the word list for a page."""
         with self._pdf(file_id) as document:
@@ -1062,8 +1123,11 @@ class Storage:
                     page = item["page"]
                     selected = self._pdf_page(document, page)
                     words = _page_words(selected)
-                quote = _quote_text(item.get("quote") or "")
-                item["rects"] = _quote_boxes(selected, words, quote) if 5 <= len(quote) <= 2000 else []
+                if item.get("kind") in ("support", "continuation", "equation", "figure", "table", "method", "claim"):
+                    item["rects"] = _reference_boxes(selected, words, item)
+                else:
+                    quote = _quote_text(item.get("quote") or "")
+                    item["rects"] = _quote_boxes(selected, words, quote) if 5 <= len(quote) <= 2000 else []
 
     def annotated_pdf(self, file_id, annotations):
         colors = {

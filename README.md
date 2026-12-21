@@ -4,13 +4,44 @@
 
 **ReviewDesk 是一个本地运行的个人论文审稿工作区。** 适合需要同时跟进多份期刊邀请、频繁核对 PDF 原文、并整理可提交意见的审稿人。它把通知、原稿、截止日期、译文、批注和审稿意见放在同一条稿件记录里。
 
-[下载 Windows x64 桌面版 v0.3.0](https://github.com/orDrink/reviewdesk/releases/download/v0.3.0/ReviewDesk-Setup.exe) · [对应源码](https://github.com/orDrink/reviewdesk/releases/download/v0.3.0/ReviewDesk-v0.3.0-source.zip) · [发行说明](https://github.com/orDrink/reviewdesk/releases/tag/v0.3.0) · [图文使用教程](docs/USER-GUIDE.md) · [AGPLv3 许可证](LICENSE)
+[下载 Windows x64 桌面版 v0.15.0](https://github.com/orDrink/reviewdesk/releases/download/v0.15.0/ReviewDesk-Setup.exe) · [对应源码](https://github.com/orDrink/reviewdesk/releases/download/v0.15.0/ReviewDesk-v0.15.0-source.zip) · [发行说明](https://github.com/orDrink/reviewdesk/releases/tag/v0.15.0) · [图文使用教程](docs/USER-GUIDE.md) · [AGPLv3 许可证](LICENSE)
 
 ![ReviewDesk 工作台。左侧为稿件统计和待审列表，右侧为蓝晒插图及截止日历，画面使用合成示例](docs/images/01-overview.webp)
 
-## v0.3.0 新功能
+## v0.15.0 · 实验条件、因果核查与反方审稿
 
-在 **审稿意见 → 运行 AI 审稿** 选择引擎。用 DeepSeek 或 Codex CLI 可以独立完成审稿。选择协同时，DeepSeek 规划并初审，Codex CLI 核查反证并定稿。使用 Codex 需另行安装并登录 CLI。协同模式会将所需文本发给两项服务，请事先确认使用权限。[配置与数据范围](docs/USER-GUIDE.md#6-配置模型与权限)
+本地安装包和对应源码为 **v0.15.0**。上方 GitHub 下载链接指向公开的 v0.3.0，部分截图沿用旧版。
+
+- **科研假设与证据**。围绕最多六项核心疑点，列出作者主张、实际样本和对照、检验条件、观察结果及证据界限。条件保留原文单位，可跳回 PDF 和对应意见。只在原文中找到的条件才展示。模型对证据的判断仍需人工确认。[图文操作](docs/USER-GUIDE.md#科研假设与证据)
+- **图表视觉复核**。默认使用 DeepSeek 单模型。经本次单独授权，官方 Flash 可在初读后再次查看至多四个相关图页，对照分组、坐标和图例。不开启看图时用文本核查。标准和深度单模型审稿在有合格候选时新增一次结构化核对。
+- **从定稿反查检验条件**。逐条比较哪些条件要改变、哪些要固定以及要测量什么。适用稿件复用原有的对照核验请求，将有引文支持的互补检验并入相应意见，每篇最多两处。可在定稿反查中回看原候选与对应意见。[图文教程](docs/USER-GUIDE.md#定稿反查)
+- **保留需要人工判断的条件**。在 PDF 或候选区选择“检验条件待核对”。反查没有完成、原句无法验证或合并过长时，保留原有候选供复核。检验条件的自动保留仅作用于生成建议，已有个人定稿不变。
+- **公开评测**。匿名比对分别记录科研依据、问题重要性和外审重合度。分歧复核需要逐字证据，保留原始严格口径。该评测独立于日常审稿，不使用个人意见。
+- **围绕研究问题审稿**。初读提出可由本文证据检验的问题，带着这些问题读方法、结果和对照。汇总前检查哪些问题仍没有代表意见，起草时按实时勾选提示仍可核对的候选。
+- **按科学问题筛选**。在 PDF 和编辑区按研究问题编号，或按实验设计、机理、测量、计算、外推、创新性、报告与复现筛选。查看[研究问题和遗漏提示](docs/USER-GUIDE.md#研究问题和遗漏提示)。
+- **本地公式核查**。独立计算工具支持量纲检查、单位换算、原文值对比和单变量灵敏度。内置电芯比能量、恒流时长、焦耳热和相对变化示例。可直接输入算式，无需模型密钥。[操作与适用范围](docs/USER-GUIDE.md#本地公式核查)
+- **复查后再排序**。官方 DeepSeek 或 Codex CLI 单模型的标准、深度审稿会对最多 12 条合格核心意见多读一轮，分开判断原文依据与问题影响。结论冲突的意见保留待核，末轮补回的意见一起排序。支持在 PDF 和编辑区按复查结果筛选。
+- **条件估算**。每篇最多展示 3 项可回查的计算。核对两个输入、单位和适用条件，点击页码查看原文。另有同句电池能量、平均电压和恒流时长的本地估算。[查看操作与边界](docs/USER-GUIDE.md#优先级复查与条件估算)
+- **实验设计与关键对照**。在单模型标准或深度审稿中，对适用稿件单独检查哪些条件一起变化、替代机理能否解释同一观测，以及现有对照能区分什么。每项保留两段可回查引文。已有对照能回答的问题只作记录，初读疑点继续接受反证核查和筛选。
+- **回到原文判断**。在审稿意见中展开对照记录，分别打开操作和结果所在页。审稿编辑区与 PDF 侧边栏均支持按“实验设计与对照”筛选。参见[图文教程](docs/USER-GUIDE.md#实验设计与关键对照)。
+- **单模型直接使用**。新配置预选官方 DeepSeek 的 `deepseek-flash`。可用环境变量 `DEEPSEEK_API_KEY`、已配置的本机 Harness 或会话密钥。保留已有模型设置。使用 DeepSeek 无需安装 Codex。
+- **检查合并时遗漏的问题**。标准与深度审稿在存在合格落选候选时，检查一条意见能否真正回答另一条问题。合并复核最多补回或替换两条，之后按独立研究问题另核对最多两条补位，核心意见仍不超过 7 条。可查看具体理由和被替换的意见。
+- **开放正文核对（单独勾选）**。从 [PMC 开放档案](https://pmc.ncbi.nlm.nih.gov/tools/pmcaws/) 读取最多两篇符合条件的文献，提取方法和结果片段。区分摘要与正文来源，可直接核对同篇文献的支持证据与适用限制。
+- **公开文献对照（可选）**。在标准或深度审稿里勾选检索，按研究方向和日期从 [Europe PMC](https://europepmc.org/RestfulWebService) 选取最多 4 篇公开论文。并排查看稿件原句与文献摘要，判断增量贡献、实验能否区分其他解释，以及证据支持的适用范围。可从对照直接跳转 PDF 或打开 DOI。
+- **检索范围由你控制**。默认关闭。自动模式只向文献库发送预设主题词和日期，也可手填英文主题词。主题可能透露研究方向，请核对期刊要求。文献检索失败时保留正文审稿。
+- 在 **方法与结论对照** 中逐项核对论文主张、研究实际测量的内容和结论的适用范围。点击页码回到支持这些判断的原句。
+- 从候选意见或 PDF 侧栏可以打开关联原文、跨页续文、图题、表题和公式编号。蓝色高亮指向可唯一定位的文字或编号。无法获取坐标时打开对应页，图内数值和公式含义需人工确认。
+- **独立评估整篇研究**。在 **审稿意见 → 运行 AI 审稿 → 标准**，同一模型以独立请求评估论文贡献、关键比较、最强支持证据和其他可能解释。技术审读同时核对方法、数据与计算。长文会提示独立初读是否节选。
+- **复现检查**。标准和深度模式使用官方 DeepSeek 或 Codex CLI 单模型时，另一次独立阅读从样品、操作、比较条件、测量与模型验证追问实际可复现性。它只参考当前材料和研究计划，不读取历史审稿库。长论文有节选提示。
+- **追踪未推荐的意见**。在 **意见筛选过程** 查看引文定位、反证复核、排序、汇总和最终检查。选择 **复现检查** 或 **汇总未选** 回看候选与理由。定稿按编号选择核查后的双语意见。人工编辑和采纳保留原始记录。
+- **按证据筛选**。核查反证后，隐藏意见来源、打乱顺序并重新编号，结合原文比较各条对结论的影响。可在审稿区和 PDF 侧栏按影响、初读来源或复核状态筛选，展开查看理由。候选意见与人工选择分别保存。
+- **双模型可选**。已配置官方 DeepSeek 并登录 Codex CLI 时可选双方独立初审、交叉复核，最后由 Codex CLI 汇总。两端接收必要文本和对方候选，使用前请核对授权。快速双审保留交叉复核。
+
+独立科研初读和匿名排序适用于官方 DeepSeek 与 Codex CLI 的标准和深度审稿。匿名指隐藏意见提出者身份，稿件本身仍可能含作者信息。不启用检索时，随附的 66 条公开题录仅在本地按题名匹配。片段对照不能证明文献优先权，提交前请核读全文。 [配置和使用说明](docs/USER-GUIDE.md#结构化审稿)
+
+![复现问题和候选意见筛选过程，合成数据](docs/images/15-screening.webp)
+
+## 审稿与导出
 
 - **先看整体，再核对细节。** 四栏中英文评审概括贡献、设计与证据、结论边界和修改优先级。可勾选写入新草稿。
 - **在原文旁筛选。** 从 PDF 侧栏切换到全部候选，按等级和采纳状态筛选。点定位时列表保持原位。采纳、否决或撤销会同步到该版本的起草选择，保留原草稿和定稿。
@@ -41,7 +72,7 @@
 
 ## 安装 Windows 桌面版
 
-1. 在 Windows 10 或 11 的 x64 系统上下载并运行安装程序。安装范围为当前 Windows 帐户。从 v0.1.2 或更早版本升级时，请先关闭 ReviewDesk，再手动运行 v0.3.0 安装程序。 [ReviewDesk-Setup.exe](https://github.com/orDrink/reviewdesk/releases/download/v0.3.0/ReviewDesk-Setup.exe) · [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.3.0/ReviewDesk-Setup.sha256)
+1. 在 Windows 10 或 11 的 x64 系统上下载并运行安装程序。安装范围为当前 Windows 帐户。从 v0.1.2 或更早版本升级时，请先关闭 ReviewDesk，再手动运行 v0.15.0 安装程序。 [ReviewDesk-Setup.exe](https://github.com/orDrink/reviewdesk/releases/download/v0.15.0/ReviewDesk-Setup.exe) · [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.15.0/ReviewDesk-Setup.sha256)
 2. 从开始菜单打开 **ReviewDesk**。首次启动可选择已有稿件库的 `data` 文件夹，或使用桌面版的默认稿件库。
 3. Windows 安装版 v0.1.3 起，默认在启动时从 GitHub 检查新版本并自动下载更新包。可在「模型与设置 → 软件更新」调整这两项设置。下载完成后点「退出并安装」并确认，再按 Windows 安装向导操作。升级后可继续使用原有稿件库。 [最新发布](https://github.com/orDrink/reviewdesk/releases/latest) · [安装、校验与备份说明](docs/WINDOWS-DESKTOP.md)
 
@@ -50,7 +81,7 @@
 <details>
 <summary>从源码启动浏览器版</summary>
 
-在 Windows 安装 Python 3.11，解压源码 ZIP 后双击 `start.cmd`。首次启动会安装依赖，完成后浏览器打开 `http://127.0.0.1:8765/`。保持启动窗口打开，关闭时可按 `Ctrl+C`。 [v0.3.0 源码 ZIP](https://github.com/orDrink/reviewdesk/releases/download/v0.3.0/ReviewDesk-v0.3.0-source.zip)
+在 Windows 安装 Python 3.11，解压源码 ZIP 后双击 `start.cmd`。首次启动会安装依赖，完成后浏览器打开 `http://127.0.0.1:8765/`。保持启动窗口打开，关闭时可按 `Ctrl+C`。 [v0.15.0 源码 ZIP](https://github.com/orDrink/reviewdesk/releases/download/v0.15.0/ReviewDesk-v0.15.0-source.zip)
 
 如需更换端口或存放位置，可以在 PowerShell 中执行以下命令。
 
@@ -66,9 +97,9 @@
 
 ReviewDesk 软件以 GNU Affero 通用公共许可证第 3 版发布。稿件、审稿记录和凭据由使用者在本机管理。 [许可证全文](LICENSE)
 
-v0.3.0 Windows 安装包使用 PyMuPDF 1.28.2 和 MuPDF 1.28.2。项目源码及构建脚本见本版源码包，两项 PDF 组件使用原先发布的同版本源码归档。
+v0.15.0 Windows 安装包使用 PyMuPDF 1.28.2 和 MuPDF 1.28.2。项目源码及构建脚本见本版源码包，两项 PDF 组件使用原先发布的同版本源码归档。
 
-- [ReviewDesk v0.3.0 源码及构建脚本](https://github.com/orDrink/reviewdesk/releases/download/v0.3.0/ReviewDesk-v0.3.0-source.zip)
+- [ReviewDesk v0.15.0 源码及构建脚本](https://github.com/orDrink/reviewdesk/releases/download/v0.15.0/ReviewDesk-v0.15.0-source.zip)
 - [PyMuPDF 1.28.2 源码](https://github.com/orDrink/reviewdesk/releases/download/v0.1.0/pymupdf-1.28.2.tar.gz)
 - [MuPDF 1.28.2 源码](https://github.com/orDrink/reviewdesk/releases/download/v0.1.0/mupdf-1.28.2-source.tar.gz)
 

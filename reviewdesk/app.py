@@ -42,8 +42,8 @@ from .workspace import Workspace, WorkspaceBusy, WorkspaceUnavailable
 LOG = logging.getLogger(__name__)
 WEB = Path(__file__).with_name("web")
 DEFAULT_DATA_DIR = WEB.parent.parent / "data"
-DEFAULTS = {"provider": "ollama", "base_url": "http://127.0.0.1:11434/v1", "model": "",
-            "api_key_env": "", "timeout": 120}
+DEFAULTS = {"provider": "deepseek", "base_url": workflow.DEEPSEEK_BASE_URL,
+            "model": workflow.DEEPSEEK_DEFAULT_MODEL, "api_key_env": workflow.DEEPSEEK_ENV, "timeout": 180}
 MAX_UPLOAD = 150 * 1024 ** 2
 HOSTS = {"127.0.0.1", "localhost", "::1"}
 LANGUAGES = re.compile(r"^[\w .()（）\-]{1,40}$")
@@ -56,6 +56,10 @@ class JobRequest(BaseModel):
     language: str = Field(default="简体中文", pattern=LANGUAGES.pattern, max_length=40)
     review_language: str | None = Field(default=None, pattern=LANGUAGES.pattern, max_length=40)
     review_depth: Literal["quick", "standard", "deep"] = "quick"
+    literature_search: StrictBool = False
+    literature_fulltext: StrictBool = False
+    literature_until: str = Field(default="", max_length=10)
+    literature_keywords: str = Field(default="", max_length=128)
     review_engine: Literal["configured", "codex", "hybrid"] = "configured"
     cli_timeout: int = Field(default=480, ge=5, le=600)
     translation_scope: Literal["front_matter", "full"] = "front_matter"
@@ -180,8 +184,11 @@ class Desk:
             previous = self.settings()
             sanitized = {key: changes[key] for key in (*DEFAULTS, "api_key") if key in changes}
             merged = {**previous, **sanitized}
-            if "provider" in changes and changes["provider"] != previous["provider"] and "base_url" not in changes:
-                merged["base_url"] = ""
+            if "provider" in changes and changes["provider"] != previous["provider"]:
+                if "base_url" not in changes:
+                    merged["base_url"] = ""
+                if "model" not in changes:
+                    merged["model"] = ""
             if not merged.get("api_key") and not changes.get("clear_api_key"):
                 merged["api_key"] = previous["api_key"]
             endpoint_changed = (merged.get("provider"), merged.get("base_url")) != (previous["provider"], previous["base_url"])
@@ -251,6 +258,14 @@ class Desk:
                 raise ValueError("仅翻译任务请直接选择已配置的服务。")
             settings = workflow.engine_settings(self.settings(), form.review_engine)
             settings["cli_timeout"] = form.cli_timeout
+            if form.literature_fulltext and not form.literature_search:
+                raise ValueError("请先允许本次文献检索。")
+            if form.literature_search:
+                if (form.mode == "translate" or form.review_depth == "quick" or not form.allow_remote
+                        or not (settings["provider"] == "codex" or workflow.official_deepseek(
+                            settings["provider"], settings["base_url"]))):
+                    raise ValueError("文献检索需要授权联网并选择官方 DeepSeek 或 Codex 的标准、深度审稿。")
+                workflow.literature.options(form.literature_until, form.literature_keywords)
             if form.page_vision and (record["kind"] != "pdf" or form.mode == "translate" or not form.allow_remote
                                      or not workflow.supports_page_vision(settings)):
                 raise ValueError("原页复核仅用于已授权的官方 deepseek-flash 主稿 PDF 审稿。")
@@ -386,7 +401,7 @@ class Desk:
             pages, extraction = self.review_source(file, check_cancelled, form.local_ocr,
                                                  lambda message: progress(.02, message))
             extraction["read_seconds"] = round(monotonic() - read_start, 3)
-            metadata = {key: manuscript.get(key, "") for key in ("title", "journal", "manuscript_number")}
+            metadata = {key: manuscript.get(key, "") for key in ("title", "journal", "manuscript_number", "doi")}
             translating = form.mode in {"translate", "full"}
             translated_front = None
             model_start = monotonic()
@@ -417,6 +432,10 @@ class Desk:
                     comparison, supporting = self.revision_material_context(file, pages, extraction, manuscript, form, check_cancelled)
                     context.update(comparison=comparison, supporting=supporting)
                 output = workflow.run_workflow(mode=mode, pages=pages, settings=settings, metadata=metadata,
+                                               literature_search=form.literature_search,
+                                               literature_fulltext=form.literature_fulltext,
+                                               literature_until=form.literature_until,
+                                               literature_keywords=form.literature_keywords,
                                                language=form.language, review_language=form.review_language,
                                                review_depth=form.review_depth,
                                                template=form.template, allow_remote=form.allow_remote,
@@ -434,18 +453,38 @@ class Desk:
             coverage["total_pages"] = physical_pages
             if physical_pages > len(pages):
                 coverage["unindexed_pages"] = physical_pages - len(pages)
+            if file["kind"] == "pdf":
+                references = [r for issue in output.get("issues", []) for r in issue.get("linked_sources", [])]
+                references.extend(r for check in coverage.get("method_checks", []) for r in check["anchors"])
+                references.extend(r for check in coverage.get("design_review", {}).get("checks", [])
+                                  for r in check["anchors"])
+                references.extend(coverage.get("literature", {}).get("comparisons", []))
+                references.extend(issue["priority_check"] for issue in output.get("issues", [])
+                                  if issue.get("priority_check"))
+                references.extend(est[k] for est in coverage.get("priority_review", {}).get("estimates", [])
+                                  for k in ("a", "b"))
+                references.extend(est[k] for est in coverage.get("formula_checks", []) for k in ("a", "b"))
+                if references:
+                    self.pdf_call(self.library.locate_candidates, file_id, references)
+                    coverage["pdf_linked_locations"] = sum(bool(r.get("rects")) for r in references)
             for issue in output.get("issues", []):
                 check_cancelled()
                 if not issue.get("verified"):
                     continue
                 rects = self.pdf_call(self.library.locate_quote, file_id, issue["page"], issue["quote"]) \
                     if file["kind"] == "pdf" and not issue.get("ocr_quote") else []
+                if not rects and file["kind"] == "pdf" and not issue.get("ocr_quote"):
+                    fragment, rects = self.pdf_call(self.library.locate_fragment, file_id,
+                                                    issue["page"], issue["quote"])
+                    if fragment and rects:
+                        issue["located_fragment"] = fragment
                 issue.update(pdf_located=bool(rects), rects=rects)
                 if issue.get("recommended") is False:
                     continue
                 if file["kind"] == "pdf":
                     marks.append({**issue, "file_id": file_id, "rects": rects, "source": "ai"})
             coverage["pdf_located_issues"] = sum(bool(mark["rects"]) for mark in marks)
+            coverage["pdf_partial_locations"] = sum(bool(mark.get("located_fragment")) for mark in marks)
             outputs = []
             if translating:
                 outputs.append(("translation", form.language, {"scope": form.translation_scope, "front_matter": translated_front,
@@ -684,6 +723,14 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
     @app.put("/api/preferences")
     def save_preferences(form: Preferences):
         return workspace_operation(workspace.save_preferences, form.model_dump(exclude_none=True))
+
+    @app.post("/api/formula-check")
+    def formula_check(form: dict):
+        from .formula_tool import solve
+        try:
+            return solve(*(form.get(k, "") for k in ("expression", "bindings", "unit", "reported")))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     @app.get("/api/ocr")
     def ocr_status():

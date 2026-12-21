@@ -51,6 +51,10 @@ def candidate_review(artifact: dict, manuscript: dict) -> dict:
     overrides = data.get("candidate_overrides") or {}
     found, keys, excluded = [], set(), []
     decisions = data.get("decisions") or {}
+    opposition = (data.get("coverage") or {}).get("opposition") or {}
+    conflicts = {f'ai:{r["index"]}': r.get("reason_zh") or "请对照原稿核实"
+                 for r in opposition.get("records", []) if isinstance(r, dict)
+                 and type(r.get("index")) is int and r.get("outcome") == "conflict"}
 
     def add(key, item, source):
         if key in keys:
@@ -59,6 +63,9 @@ def candidate_review(artifact: dict, manuscript: dict) -> dict:
         if not entry["comment"]:
             return
         entry["decision"] = decisions.get(key, "pending")
+        if key in conflicts and not entry.get("opposition_hold"):
+            entry["opposition_conflict"] = True
+            entry["manual_check"] = entry.get("manual_check") or "反方指出潜在冲突 · " + str(conflicts[key])
         unsafe = not entry["verified"] or bool(entry.get("contradicted"))
         entry["requires_check"] = unsafe or bool(entry.get("manual_check") or entry.get("editor_hold"))
         if unsafe and entry["decision"] != "accepted":
@@ -84,7 +91,7 @@ def candidate_review(artifact: dict, manuscript: dict) -> dict:
         small = [item["key"] for item in found if item["severity"] not in MAJOR
                  and MINOR_FORMAT.search(str(item.get("category", "")))][:3]
         recommended = cores + small
-    selection = data.get("selected_keys", recommended)
+    selection = data.get("selected_keys", [key for key in recommended if key not in conflicts])
     selected = [key for key in selection if key in keys and decisions.get(key) != "rejected"]
     selected.extend(k for k, value in decisions.items() if value == "accepted" and k in keys and k not in selected)
     # The list's order depends only on immutable model rank and source order.

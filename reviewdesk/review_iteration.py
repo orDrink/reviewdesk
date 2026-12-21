@@ -2,7 +2,7 @@
 import re
 from decimal import Decimal, localcontext
 
-from . import review_stages
+from . import review_stages, review_grounding
 
 PLAN = (
     " Also return calculations, zero to three short tests ONLY where a finding depends on a value. "
@@ -260,13 +260,16 @@ def revisit(client, evidence, issues, plan, source, coverage, calculations, prog
         item = issues[idx]
         batch[key] = dict(finding=item.get("comment_en") or item["comment"], chinese=item.get("comment_zh", ""),
                           passages=_context(item, source, calculations.get(idx)))
+        review_grounding.attach(batch[key], idx, coverage)
         if idx in calculations:
             batch[key]["estimate"] = calculations[idx]
     state = coverage["priority_review"] = dict(status="unavailable", considered=len(batch), checked=0,
                                                estimates=[dict(index=i, **v) for i, v in calculations.items()], held=0)
-    result = client.complete({"task": "recheck_priority", "instruction": READ,
+    from . import review_science
+    instruction = READ + (review_grounding.CHECK + review_science.BALLOT if "grounding" in coverage else "")
+    result = client.complete({"task": "recheck_priority", "instruction": instruction,
                               "claim": plan.get("main_claim", ""), "findings": batch},
-                             max_tokens=300+len(batch)*200)
+                             max_tokens=300+len(batch)*250)
     rows = result.get("checks") if isinstance(result, dict) else None
     if not isinstance(rows, list) or not rows or len(rows) > len(labels):
         return evidence
@@ -287,6 +290,11 @@ def revisit(client, evidence, issues, plan, source, coverage, calculations, prog
             continue
         checked[idx] = dict(**anchor, basis=row["basis"], impact=row["impact"], axis=row["axis"],
                             reason_zh=_plain(row["reason_zh"])[:200])
+        if "grounding" in coverage and row.get("premise") in ("grounded", "open", "false"):
+            checked[idx]["premise"] = row["premise"]
+            checked[idx].update(review_science.ballot(row, batch[row["id"]]["finding"], labels))
+            if row["premise"] != "grounded" and row["basis"] == "supported":
+                checked[idx]["basis"] = "conditional"
     state.update(checked=len(checked), status="ok" if len(checked) == len(batch) else "partial")
     for idx, check in checked.items():
         item = issues[idx]

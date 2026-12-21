@@ -23,7 +23,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from . import review_context, review_stages, codex_cli, review_evidence, review_dual, review_priority, review_discovery, review_links, review_iteration, research_questions, formula_tool, review_trace
 from .credentials import DEEPSEEK_ENV, official_deepseek, resolve_api_key
-from . import review_design, review_facts, review_reasoning
+from . import review_design, review_facts, review_reasoning, review_grounding, review_science
 from . import literature, public_text, review_selection
 from .storage_imports import DATE_TOKENS, MONTH_NAME, measured_date
 
@@ -72,7 +72,8 @@ RESPONSE_EXAMPLES = {
                     "kind": "core", "request_zh": "", "request_en": ""}],
     },
     "rank_findings": {"ranked": [{"index": 0, "impact": "material", "reason_zh": "<具体影响>"}]},
-    "recheck_priority": {"checks": [{"id": "F1", "basis": "supported", "impact": "material",
+    "recheck_priority": {"checks": [{"id": "F1", "basis": "supported", "premise": "grounded", "impact": "material",
+                           "action": "essential", "test_en": "<verbatim test from finding>",
                            "axis": "measurement", "page": 1, "quote": "<exact passage>", "reason_zh": "<复核依据及影响>"}]},
     "compress_review": {"synopsis": "<merged summary>"},
     "summarize_revision": {"synopsis": "<verified version differences with page references>"},
@@ -416,6 +417,8 @@ class ChatClient:
                         "value": "<printed decimal>", "unit": "<unit>"}
                 example = {**example, "calculations": [{"index": 0, "op": "ratio", "a": term, "b": term,
                                                         "assumption_zh": "<必要条件>"}]}
+                if payload.get("request_physics"):
+                    example["physical_tests"] = [{**example["calculations"][0], "op": "diffusion_time"}]
             payload = {**payload, "output_example": example}
             system_prompt += " The output_example illustrates JSON field structure. Fill it with task-specific results."
         data = {
@@ -1327,6 +1330,8 @@ def _make_review(
         original_evidence = evidence
         evidence, original_ids = review_priority.anonymize(evidence)
         payload["evidence"] = evidence
+        if iterate:
+            review_science.freeze(issues, original_ids, coverage, payload)
     single = coverage.get("review_blocks", 1) == 1
     if full_text and single:
         audit = full_text
@@ -1424,6 +1429,7 @@ def _make_review(
             coverage.setdefault("selection_check", {})["status"] = "unavailable"
             check_progress("合并复核未完成，保留原有排序")
         selections = research_questions.protect(issues, eligible, selections, reply, plan, coverage)
+        selections = review_science.assemble(issues, eligible, selections, coverage)
     recommended = _recommend_issues(issues, eligible, selections)
     comments = reply.get("final_comments")
     if client.extended and not prioritize and isinstance(comments, list):
@@ -1478,6 +1484,7 @@ def _make_review(
             for i, item in enumerate(recommended):
                 item["recommendation_rank"] = i
     coverage["recommended_issues"] = len(recommended)
+    review_grounding.reorder(issues, recommended, coverage)
     if coverage.get("comparison_check", {}).get("status") == "ok":
         coverage["comparison_check"]["retained"] = sum(bool(i.get("comparison_reason")) for i in recommended)
     if coverage.get("selection_check"):
@@ -1486,6 +1493,7 @@ def _make_review(
     if plan or coverage.get("dual_review"):
         coverage["audit_counts"] = dict(review_stages.Counter(i["audit_status"] for i in issues if i.get("audit_status")))
     reply = review_stages.guard_decision(reply, recommended, coverage, editor)
+    review_grounding.clean_draft(issues)
     review = {
         "template": template, "language": language,
         **_paired_review_text(reply, "summary", language, 750),
@@ -1931,6 +1939,9 @@ def run_workflow(
                         review_reasoning.prepare(review_source, issues, evidence, coverage)
                         if not coverage["fact_review"]["items"]:
                             check_progress("实验条件复核未完成，继续逐条检查原文")
+                if large_context and evidence and review_depth in ("standard", "deep"):
+                    check_progress("检索全文中的同组证据、反例与计算分母")
+                    review_grounding.prepare(review_source, issues, evidence, coverage)
                 review_stages.audit(client, _audit_structured, issues, evidence, review_source, roles, replies, plan,
                                     coverage, review_depth, check_progress, supplementary, large_context)
                 completed += 1
@@ -1942,6 +1953,7 @@ def run_workflow(
                                              review_source, roles=roles, replies=replies, plan=plan)
             if science:
                 review_discovery.trace(issues, coverage, before_dedup)
+                review_science.finish(issues, coverage)
                 coverage["related_titles"] = review_priority.related_titles(_text((metadata or {}).get("title")), review_source)
             if literature_fulltext and coverage.get("literature", {}).get("fulltext", {}).get("usable"):
                 check_progress("对照同篇开放论文的研究方法与结果")

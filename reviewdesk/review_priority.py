@@ -167,10 +167,17 @@ def rank(client, call, evidence, issues, plan, coverage, progress, source=None, 
         payload["instruction"] += review_iteration.PLAN
         payload["request_estimates"] = True
         limit += 720
+        if "grounding" in coverage:
+            from . import review_physics
+            payload["instruction"] += review_physics.PLAN
+            payload["request_physics"] = True
+            limit += 500
     result = call(client, payload, valid, max_tokens=limit)
     rows = result["ranked"]
     if estimates is not None:
         estimates.update(review_iteration.steps(result.get("calculations"), original, source))
+        if payload.get("request_physics"):
+            review_physics.attach(result.get("physical_tests"), original, source, coverage)
     priority = {"central": 0, "material": 1, "local": 2, "omit": 3}
     rows.sort(key=lambda r: priority[r["impact"]])
     shortlist = []

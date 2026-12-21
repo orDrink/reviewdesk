@@ -4,14 +4,20 @@
 
 **ReviewDesk 是一个本地运行的个人论文审稿工作区。** 适合需要同时跟进多份期刊邀请、频繁核对 PDF 原文、并整理可提交意见的审稿人。它把通知、原稿、截止日期、译文、批注和审稿意见放在同一条稿件记录里。
 
-[下载 Windows x64 桌面版 v0.15.0](https://github.com/orDrink/reviewdesk/releases/download/v0.15.0/ReviewDesk-Setup.exe) · [对应源码](https://github.com/orDrink/reviewdesk/releases/download/v0.15.0/ReviewDesk-v0.15.0-source.zip) · [发行说明](https://github.com/orDrink/reviewdesk/releases/tag/v0.15.0) · [图文使用教程](docs/USER-GUIDE.md) · [AGPLv3 许可证](LICENSE)
+[下载 Windows x64 桌面版 v0.17.0](https://github.com/orDrink/reviewdesk/releases/download/v0.17.0/ReviewDesk-Setup.exe) · [对应源码](https://github.com/orDrink/reviewdesk/releases/download/v0.17.0/ReviewDesk-v0.17.0-source.zip) · [发行说明](https://github.com/orDrink/reviewdesk/releases/tag/v0.17.0) · [图文使用教程](docs/USER-GUIDE.md) · [AGPLv3 许可证](LICENSE)
 
 ![ReviewDesk 工作台。左侧为稿件统计和待审列表，右侧为蓝晒插图及截止日历，画面使用合成示例](docs/images/01-overview.webp)
 
-## v0.15.0 · 实验条件、因果核查与反方审稿
+## v0.17.0 · 科学问题保留与物理复算
 
-本地安装包和对应源码为 **v0.15.0**。上方 GitHub 下载链接指向公开的 v0.3.0，部分截图沿用旧版。
+默认使用 DeepSeek 单模型。标准和深度审稿先判断科学依据与潜在影响，再按模板整理意见。你可以沿着检验条件逐条回看哪些质疑进入定稿、哪些被暂缓，以及具体原因。[图文操作](docs/USER-GUIDE.md#科学问题去向)
 
+- **科学问题去向**。对原文有依据、影响实质结论且保留了具体检验条件的问题优先安排篇幅。汇总时漏选的项目在最终反证核查前补回。支持查看其余候选，在 PDF 和编辑器中筛选“重要问题待选”。
+- **本地物理计算**。支持扩散时间、热激活因子、面容量、欧姆压降与恒流时长的条件估算。核对原始数值与单位后，可代入公式修改参数。另有 N/P 比和交换电流密度等模板。[查看示例](docs/USER-GUIDE.md#原文检索与独立复算)
+- **核对原文事实**。对涉及缺少对照、实验组别和数值分母的质疑，在原稿内检索相关原句。可从候选跳回原页核实。
+- **独立数值复算**。本地程序识别部分比能量、容量保持率和配方质量分数，列出原值、算式、单位和前提。条件未明确时需人工核对。
+- **重新排列核心意见**。对照前提核查和反方意见，优先呈现证据较充分的实质问题，降低相似意见同时靠前的概率。记录调整前后的顺位，保留手动采纳结果。
+- **实验条件与反方审稿**。查看实验目的、样品、对照和因果推断。反方指出单次事实冲突时，新草稿默认不勾选。两次核查一致且双方原句可定位时移回候选。[操作说明](docs/USER-GUIDE.md#实验条件与反方审稿)
 - **科研假设与证据**。围绕最多六项核心疑点，列出作者主张、实际样本和对照、检验条件、观察结果及证据界限。条件保留原文单位，可跳回 PDF 和对应意见。只在原文中找到的条件才展示。模型对证据的判断仍需人工确认。[图文操作](docs/USER-GUIDE.md#科研假设与证据)
 - **图表视觉复核**。默认使用 DeepSeek 单模型。经本次单独授权，官方 Flash 可在初读后再次查看至多四个相关图页，对照分组、坐标和图例。不开启看图时用文本核查。标准和深度单模型审稿在有合格候选时新增一次结构化核对。
 - **从定稿反查检验条件**。逐条比较哪些条件要改变、哪些要固定以及要测量什么。适用稿件复用原有的对照核验请求，将有引文支持的互补检验并入相应意见，每篇最多两处。可在定稿反查中回看原候选与对应意见。[图文教程](docs/USER-GUIDE.md#定稿反查)
@@ -72,7 +78,7 @@
 
 ## 安装 Windows 桌面版
 
-1. 在 Windows 10 或 11 的 x64 系统上下载并运行安装程序。安装范围为当前 Windows 帐户。从 v0.1.2 或更早版本升级时，请先关闭 ReviewDesk，再手动运行 v0.15.0 安装程序。 [ReviewDesk-Setup.exe](https://github.com/orDrink/reviewdesk/releases/download/v0.15.0/ReviewDesk-Setup.exe) · [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.15.0/ReviewDesk-Setup.sha256)
+1. 在 Windows 10 或 11 的 x64 系统上下载并运行安装程序。安装范围为当前 Windows 帐户。从 v0.1.2 或更早版本升级时，请先关闭 ReviewDesk，再手动运行 v0.17.0 安装程序。 [ReviewDesk-Setup.exe](https://github.com/orDrink/reviewdesk/releases/download/v0.17.0/ReviewDesk-Setup.exe) · [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.17.0/ReviewDesk-Setup.sha256)
 2. 从开始菜单打开 **ReviewDesk**。首次启动可选择已有稿件库的 `data` 文件夹，或使用桌面版的默认稿件库。
 3. Windows 安装版 v0.1.3 起，默认在启动时从 GitHub 检查新版本并自动下载更新包。可在「模型与设置 → 软件更新」调整这两项设置。下载完成后点「退出并安装」并确认，再按 Windows 安装向导操作。升级后可继续使用原有稿件库。 [最新发布](https://github.com/orDrink/reviewdesk/releases/latest) · [安装、校验与备份说明](docs/WINDOWS-DESKTOP.md)
 
@@ -81,7 +87,7 @@
 <details>
 <summary>从源码启动浏览器版</summary>
 
-在 Windows 安装 Python 3.11，解压源码 ZIP 后双击 `start.cmd`。首次启动会安装依赖，完成后浏览器打开 `http://127.0.0.1:8765/`。保持启动窗口打开，关闭时可按 `Ctrl+C`。 [v0.15.0 源码 ZIP](https://github.com/orDrink/reviewdesk/releases/download/v0.15.0/ReviewDesk-v0.15.0-source.zip)
+在 Windows 安装 Python 3.11，解压源码 ZIP 后双击 `start.cmd`。首次启动会安装依赖，完成后浏览器打开 `http://127.0.0.1:8765/`。保持启动窗口打开，关闭时可按 `Ctrl+C`。 [v0.17.0 源码 ZIP](https://github.com/orDrink/reviewdesk/releases/download/v0.17.0/ReviewDesk-v0.17.0-source.zip)
 
 如需更换端口或存放位置，可以在 PowerShell 中执行以下命令。
 
@@ -97,9 +103,9 @@
 
 ReviewDesk 软件以 GNU Affero 通用公共许可证第 3 版发布。稿件、审稿记录和凭据由使用者在本机管理。 [许可证全文](LICENSE)
 
-v0.15.0 Windows 安装包使用 PyMuPDF 1.28.2 和 MuPDF 1.28.2。项目源码及构建脚本见本版源码包，两项 PDF 组件使用原先发布的同版本源码归档。
+v0.17.0 Windows 安装包使用 PyMuPDF 1.28.2 和 MuPDF 1.28.2。项目源码及构建脚本见本版源码包，两项 PDF 组件使用原先发布的同版本源码归档。
 
-- [ReviewDesk v0.15.0 源码及构建脚本](https://github.com/orDrink/reviewdesk/releases/download/v0.15.0/ReviewDesk-v0.15.0-source.zip)
+- [ReviewDesk v0.17.0 源码及构建脚本](https://github.com/orDrink/reviewdesk/releases/download/v0.17.0/ReviewDesk-v0.17.0-source.zip)
 - [PyMuPDF 1.28.2 源码](https://github.com/orDrink/reviewdesk/releases/download/v0.1.0/pymupdf-1.28.2.tar.gz)
 - [MuPDF 1.28.2 源码](https://github.com/orDrink/reviewdesk/releases/download/v0.1.0/mupdf-1.28.2-source.tar.gz)
 

@@ -516,7 +516,7 @@ body:has(.workspace-status-bar:not([hidden])) .toast { bottom: 64px; }
 .relation-scroll th:last-child { width: 24%; }
 .reasoning-checks h4 { margin: 1.1rem 0 .35rem; }
 .reasoning-checks article { overflow-wrap: anywhere; }
-.main .method-checks button.text-button, .main .literature-report a, .main .literature-link {
+.main :is(.grounding-report, .science-report) button.text-button, .main .method-checks button.text-button, .main .literature-report a, .main .literature-link {
   color: var(--accent);
   text-underline-offset: 3px;
   overflow-wrap: anywhere;
@@ -575,3 +575,13 @@ body:has(.workspace-status-bar:not([hidden])) .toast { bottom: 64px; }
 #formula-tool details { margin-top: .8em; }
 #formula-tool strong, #formula-tool summary { color: var(--accent); }
 .research-checks .actions { justify-content: flex-start; }
+:is(.grounding-report, .science-report) { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+:is(.grounding-report, .science-report) .local-result, :is(.grounding-report, .science-report) .ground-row {
+  margin: 10px 0;
+  padding: 10px 14px;
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+:is(.grounding-report, .science-report) .ground-row { border-left-width: 1px; }
+:is(.grounding-report, .science-report) .local-result strong { color: var(--accent); }
+:is(.grounding-report, .science-report) blockquote { margin: 8px 0; line-height: 1.7; }

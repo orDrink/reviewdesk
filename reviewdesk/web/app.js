@@ -1135,6 +1135,7 @@ function priorityLabel(issue) {
 }
 function scopeChoices(rows, current) {
   const choices = {...issueScopes};
+  if (rows.some(i=>i.science_reserve) || current === "science-reserve") choices["science-reserve"] = "重要问题待选";
   if (rows.some(i=>i.opposition_hold) || current === "opposed") choices.opposed = "反方复核移回候选";
   if (rows.some(i=>i.opposition_conflict) || current === "opposition-conflict") choices["opposition-conflict"] = "反方冲突待核实";
   if (rows.some(i=>i.check_figure_page) || current === "figure-check") choices["figure-check"] = "图号待核实";
@@ -1166,6 +1167,7 @@ function scopeChoices(rows, current) {
   return choices;
 }
 function scopeMatch(i, filter) {
+  if (filter === "science-reserve") return Boolean(i.science_reserve);
   if (filter === "opposed") return Boolean(i.opposition_hold);
   if (filter === "opposition-conflict") return Boolean(i.opposition_conflict);
   if (filter === "figure-check") return Boolean(i.check_figure_page);
@@ -1355,6 +1357,58 @@ function linkedEvidence(issue, reader = false) {
   }).join("") + '</div>';
 }
 
+function scienceAssessment(artifact, c) {
+  const run = c.science_review;
+  if (!run?.records?.length) return "";
+  const labels = {selected:"已推荐",location:"定位未通过",duplicate:"合并同项",refuted:"有反证",uncertain:"待核实",contradicted:"原文有冲突",guard:"复核暂缓",ranking:"初排未选",synthesis:"汇总未选",audit:"核查暂缓"};
+  const names = {essential:"关键检验",useful:"补充证据",overlap:"检验重合",weak:"依据有限",unrated:"未单独分级"};
+  const jump = i => `<button type="button" class="text-button" data-action="trace-candidate" data-key="ai:${Number(i)}">意见 ${Number(i)+1}</button>`;
+  const card = r => {
+    const item = artifact.data.issues?.[r.index];
+    const page = Number(item?.page);
+    const original = artifact.file_id && page > 0 ? `<button type="button" class="text-button" data-action="open-pdf" data-id="${html(artifact.file_id)}" data-page="${page}">第 ${page} 页</button>` : "";
+    return `<div class="ground-row"><strong>${html(labels[r.status]||"待核实")}</strong>　${jump(r.index)}　${original}
+      <span class="hint">　${html(names[r.action]||"")}${r.protected?" · 优先保留":""}${r.restored?" · 汇总补回":""}${r.reserve?" · 重要问题待选":""}</span>
+      <p>${html(item?.comment_zh || item?.comment_en || "")}</p>
+      ${r.test_en?`<p class="hint">关键条件　${html(r.test_en)}${r.wording_changed?" · 定稿措辞有变，请核对条件":""}</p>`:""}
+      <p class="hint">${html(r.reason_zh || "")}${Number.isInteger(r.linked)?`　相关${jump(r.linked)}`:""}</p></div>`;
+  };
+  const focus = run.records.filter(r=>r.protected || r.action==="essential");
+  const rest = run.records.filter(r=>!focus.includes(r));
+  return `<details class="science-report"><summary>科学问题去向 · 优先保留 ${run.protected.length} 条 · 其中定稿保留 ${Number(run.retained)} 条 · 待选 ${Number(run.reserve)} 条</summary>
+    <p class="hint">先核实科学依据，再整理审稿意见。这里记录生成当时的判断，后续勾选单独保存。可点编号查看完整意见，点页码核对原文。</p>
+    ${focus.map(card).join("")}
+    ${rest.length?`<details><summary>其余科学问题 · ${rest.length} 条</summary>${rest.map(card).join("")}</details>`:""}
+  </details>`;
+}
+
+function groundingAssessment(artifact, c) {
+  const run = c.grounding;
+  if (!run) return "";
+  const rows = run.order || [], sums = run.calculations || [], records = run.records || [];
+  const refs = new Map(records.map(r=>[r.index,r]));
+  const page = n => artifact.file_id && Number.isInteger(n) ? `<button type="button" class="text-button" data-action="open-pdf" data-id="${html(artifact.file_id)}" data-page="${n}">第 ${n} 页</button>` : "";
+  const jump = i => `<button type="button" class="text-button" data-action="trace-candidate" data-key="ai:${Number(i)}">意见 ${Number(i)+1}</button>`;
+  const titles = {grounded:"前提有依据",open:"前提待核实",false:"前提可能有误"};
+  const excerpts = r => (r?.passages || []).map(p=>`<blockquote>${page(p.page)}　${html(p.text)}</blockquote>`).join("");
+  const other = records.filter(r=>r.passages?.length && !rows.some(t=>t.index===r.index));
+  return `<details class="grounding-report"><summary>原文检索与独立复算 · ${records.filter(r=>r.passages?.length).length} 条找到相关段落 · ${sums.length} 项复算</summary>
+    <p class="hint">跳转原页核对分组和计量基准。检索命中仅表示文字相关。复算按列出的假设进行，不会自动判定论文有误。</p>
+    ${sums.map((s,i)=>`<div class="local-result"><strong>复算 ${i+1}　${html(Number.isFinite(Number(s.value)) ? String(Number(s.value)) : s.value)} ${s.unit==="1"?(s.op?"（无量纲）":"%"):html(s.unit)}</strong>
+      ${s.reported?`　原文 ${html(s.reported)} ${html(s.unit)}`:""}　${page(s.page)}
+      <p><code>${html(s.expression)}</code>　${html(s.bindings.split("\n").join("，"))}</p><p>${html(s.assumption_zh)}</p>
+      <button type="button" class="text-button" data-action="formula-open" data-local="${i}">代入公式核查</button><details><summary>查看数值出处</summary><blockquote>${html(s.quote)}</blockquote>${s.second_quote && s.second_quote!==s.quote?`<blockquote>${page(s.second_page)}　${html(s.second_quote)}</blockquote>`:""}</details></div>`).join("")}
+    ${rows.length?"<h4>核心意见排序依据</h4><p class='hint'>显示反方核查前后的顺位。序号始终对应生成时的候选，人工选择单独保存。</p>":""}
+    ${rows.map(row=>{
+      const r=refs.get(row.index), check=artifact.data.issues?.[row.index]?.priority_check;
+      return `<div class="ground-row"><div><strong>第 ${Number(row.previous)+1} → ${Number(row.rank)+1} 位</strong>　${jump(row.index)}　${html(titles[check?.premise]||"")}　${html(row.reason_zh)}</div>
+        ${check?.reason_zh?`<p>${html(check.reason_zh)}　${page(check.page)}</p>`:""}
+        ${r?.passages?.length?`<details><summary>查看相关原文 ${r.calculations?.length?" · 复算 "+r.calculations.map(i=>Number(i)+1).join("、"):""}</summary>${excerpts(r)}</details>`:""}</div>`;
+    }).join("")}
+    ${other.length?`<details><summary>其余候选的原文线索 · ${other.length} 条</summary>${other.map(r=>`<div>${jump(r.index)}${excerpts(r)}</div>`).join("")}</details>`:""}
+  </details>`;
+}
+
 function reasoningAssessment(artifact, coverage) {
   const items = artifact.data.issues || [];
   const facts = coverage.fact_review;
@@ -1455,13 +1509,18 @@ function formulaAssessment(artifact, coverage) {
       <button type="button" class="text-button" data-action="formula-open" data-index="${j}">带入公式核查</button></div></article>`).join("")}</details>`;
 }
 function formulaModal(control) {
-  const saved = state.artifact?.data?.coverage?.formula_checks?.[control.dataset.index]?.calculation;
+  const cov = state.artifact?.data?.coverage;
+  const saved = cov?.grounding?.calculations?.[control.dataset.local] || cov?.formula_checks?.[control.dataset.index]?.calculation;
   const examples = [
-    ...(saved ? [["原文数据",saved.expression,saved.bindings,saved.unit,""]] : []),
+    ...(saved ? [["原文数据",saved.expression,saved.bindings,saved.unit,saved.reported||""]] : []),
     ["电芯比能量","Q * U / m","Q = 3000 mAh\nU = 3.6 V\nm = 45 g","Wh/kg","240"],
     ["恒流时长","Q / I","Q = 3 mAh/cm^2\nI = 0.5 mA/cm^2","h",""],
     ["焦耳热","I^2 * R * t","I = 2 A\nR = 25 mΩ\nt = 30 min","J",""],
     ["相对变化","(b - a) / a","a = 4 mV\nb = 3 mV","%",""],
+    ["扩散时间尺度 L²/D","L^2 / D","L = 2 um\nD = 1e-10 cm^2/s","s",""],
+    ["热激活扩散系数","D0 * exp(-Ea/(kB*T))","D0 = 0.009 cm^2/s\nEa = 0.22 eV\nkB = 8.617333262e-5 eV/K\nT = 298 K","cm^2/s",""],
+    ["负正极容量比 N/P","mn * qn / (mp * qp)","mn = 6 mg/cm^2\nqn = 350 mAh/g\nmp = 10 mg/cm^2\nqp = 180 mAh/g","1",""],
+    ["交换电流密度（小信号）","R*T/(n*F*Rct)","R = 8.31446 J/mol/K\nT = 298 K\nn = 1\nF = 96485 C/mol\nRct = 25 Ω*cm^2","mA/cm^2",""],
     ["自定义算式","","","1",""]
   ];
   modal("本地公式核查", `<form id="formula-tool"><p class="hint">在本机换算单位、检查量纲并代入数值，不调用模型。示例仅供演算。</p>
@@ -1470,7 +1529,7 @@ function formulaModal(control) {
     ${textRow("输入量（每行一个，乘法用 *，幂用 ^）","bindings","",true,"rows=3 maxlength=1200")}
     ${formRow("目标单位","unit","","required maxlength=48")}${formRow("原文报告值（可选，同目标单位）","reported","","maxlength=64")}
     </div><details><summary>单位与计算说明</summary>
-    <p class="hint">支持 kg、g、m、L、s、min、h、A、V、Ah、Wh、W、Ω、J、Pa、K、mol、%、1 等及常见前缀。复合单位示例为 mA/cm^2。C 表示库仑。倍率请换算为电流，温度请用 K。仅支持整数幂 −6 至 6。灵敏度为单独将输入乘 1.01 后结果的变化量。代入符合量纲不能证明物理模型正确。</p></details>
+    <p class="hint">支持 kg、g、m、L、s、min、h、A、V、Ah、Wh、W、Ω、J、Pa、K、mol、%、1 等及常见前缀。复合单位示例为 mA/cm^2。C 表示库仑。倍率请换算为电流，温度请用 K。支持 eV，整数幂 −6 至 6。exp 的参数须无量纲且绝对值不超过 600。扩散时间为数量级估算，交换电流密度使用面积归一化的单界面电荷转移电阻。灵敏度为单独将输入乘 1.01 后结果的变化量。代入符合量纲不能证明物理模型正确。</p></details>
     <div id="formula-out" class="formula-out" role="status" hidden></div>
     ${submitRow("核算")}</form>`);
   const form=dialog.querySelector("#formula-tool"), out=form.querySelector("#formula-out");
@@ -1488,7 +1547,7 @@ function formulaModal(control) {
     const start=revision;
     const r=await api("/api/formula-check",{method:"POST",body:Object.fromEntries(new FormData(form))});
     if (revision!==start) return;
-    out.innerHTML=`<strong>量纲一致　${html(r.value)} ${html(r.unit)}</strong>
+    out.innerHTML=`<strong>量纲一致　${html(Number.isFinite(Number(r.value)) ? String(Number(r.value)) : r.value)} ${html(r.unit)}</strong>
       ${r.difference!==undefined ? `<p>计算值减报告值　${html(r.difference)} ${html(r.unit)}${r.error_percent!==undefined ? "（"+html(r.error_percent)+"%）" : ""}</p>` : ""}
       ${Object.keys(r.sensitivity).length ? '<p class="hint">各输入单独乘 1.01 时，结果变化量（'+html(r.unit)+'）</p>'+Object.entries(r.sensitivity).map(([k,v])=>html(k)+"　"+html(v)).join("　 · 　") : ""}`;
     out.hidden=false;
@@ -1768,6 +1827,8 @@ function reviewProcess(artifact) {
       }).join("")}
       <p class="hint">入选数按最终意见所用的候选来源统计。两方提出同类问题时可能仅保留一条。</p></details>` : ""}
     ${questionAssessment(artifact,c)}
+    ${scienceAssessment(artifact,c)}
+    ${groundingAssessment(artifact,c)}
     ${reasoningAssessment(artifact,c)}
     ${factAssessment(artifact,c)}
     ${reverseAssessment(artifact,c)}

@@ -213,7 +213,9 @@ def audit(client, call, issues, evidence, source, roles, replies, plan, coverage
     for group in _groups(evidence, size):
         ids = {it["index"] for it in group}
         progress(f"逐条核查依据与反证（{len(group)} 条）")
-        leads = review_context.cross_checks(group, source, replies, roles=roles, budget=14000 if large else 3500)
+        bound = "grounding" in coverage and not cross
+        leads = review_context.cross_checks(group, source, replies, roles=roles,
+                                            budget=11100 if bound else 14000 if large else 3500)
         refs = []
         for e in group:
             n = e["page"]
@@ -264,7 +266,8 @@ def audit(client, call, issues, evidence, source, roles, replies, plan, coverage
                 payload["instruction"] += literature.CAUTION
             payload["instruction"] += (
                 " Keep basis_zh under 65 Chinese characters. For a narrowed question preserve "
-                "the contested choice and scientific effect, in <=100 Chinese characters and "
+                "the contested choice, comparator, endpoint, actual test conditions and scientific effect. "
+                "Never delete the distinguishing measurement or threshold just to shorten. Aim for <=100 Chinese characters and "
                 "<=50 English words. Avoid changing a validity question into a request for settings.")
             payload["printed_table_checks"] = coverage.get("table_checks", [])
             payload["figure_clues"] = coverage.get("figure_clues", [])
@@ -273,6 +276,9 @@ def audit(client, call, issues, evidence, source, roles, replies, plan, coverage
         payload["instruction"] += review_evidence.RULES + (
             " For each finding identify strongest contrary evidence before deciding. Withhold unsupported "
             "negative claims as uncertain. Merge issues sharing the same mechanism, not independent errors.")
+        if bound:
+            from . import review_grounding
+            payload["instruction"] += review_grounding.AUDIT
         if any(r.get("unverified_image") for r in refs):
             payload["instruction"] += (
                 " For unverified_image, the panel could not be bound to its caption. Disregard all "

@@ -17,7 +17,8 @@ UNITS = {"1": ("1", ZERO), "%": ("0.01", ZERO), "kg": ("1", (1,0,0,0,0,0)),
          "Hz": ("1", (0,0,-1,0,0,0)), "J": ("1", (1,2,-2,0,0,0)),
          "N": ("1", (1,1,-2,0,0,0)), "Pa": ("1", (1,-1,-2,0,0,0)),
          "F": ("1", (-1,-2,4,2,0,0)), "Ω": ("1", (1,2,-3,-2,0,0)),
-         "S": ("1", (-1,-2,3,2,0,0))}
+         "S": ("1", (-1,-2,3,2,0,0)),
+         "eV": ("1.602176634e-19", (1,2,-2,0,0,0))}
 _PREFIX = {"G":9, "M":6, "k":3, "c":-2, "m":-3, "u":-6, "n":-9, "p":-12}
 _SCALAR = re.compile(r"[+-]?(?:\d{1,18}(?:\.\d{0,16})?|\.\d{1,16})(?:[eE][+-]?\d{1,2})?")
 _BINDING = re.compile(r"([a-zA-Z][a-zA-Z0-9_]{0,16})\s*=\s*(.+)")
@@ -73,6 +74,12 @@ def _quantity(raw):
 
 
 def _expr(node, values, text):
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "exp" and len(node.args) == 1 and not node.keywords):
+        arg = _expr(node.args[0], values, text)
+        if arg.dims != ZERO or abs(arg.number) > 600:
+            raise ValueError("exp 的参数必须无量纲且绝对值不超过 600。")
+        return Quantity(arg.number.exp(), ZERO)
     if isinstance(node, ast.Name) and node.id in values:
         return values[node.id]
     if isinstance(node, ast.Constant):
@@ -83,7 +90,7 @@ def _expr(node, values, text):
         a = _expr(node.operand, values, text)
         return Quantity(-a.number if isinstance(node.op, ast.USub) else a.number, a.dims)
     if not isinstance(node, ast.BinOp):
-        raise ValueError("请检查变量名。仅支持括号、加减乘除和整数次幂。")
+        raise ValueError("请检查变量名。仅支持括号、加减乘除、整数次幂和 exp。")
     a, b = (_expr(n, values, text) for n in (node.left,node.right))
     if isinstance(node.op, (ast.Add, ast.Sub)):
         if a.dims != b.dims:
@@ -132,7 +139,8 @@ def solve(expression, bindings, unit, reported=""):
                 if not m or m[1] in vals or len(vals)>=12:
                     raise ValueError("每行填写一个不重复的变量，例如 Q = 3 Ah。最多 12 个变量。")
                 vals[m[1]] = _quantity(m[2])
-            names = {v.id for v in ast.walk(tree) if isinstance(v,ast.Name)}
+            functions = {n.func for n in ast.walk(tree) if isinstance(n,ast.Call)}
+            names = {v.id for v in ast.walk(tree) if isinstance(v,ast.Name) and v not in functions}
             if names != set(vals):
                 raise ValueError("变量和算式须一一对应。请检查遗漏或未使用的量。")
             target = _unit(unit)

@@ -349,7 +349,10 @@ class ChatClient:
                 try:
                     raw = codex_cli.complete(self.cli, data, self.cli_timeout, self.check_cancelled)
                 except codex_cli.CliError as exc:
-                    raise WorkflowError(str(exc)) from exc
+                    stage = {"translate_front_matter": "题目、关键词与摘要翻译", "translate": "正文或选段翻译",
+                             "test": "连接测试", "challenge_findings": "审稿证据复核",
+                             "synthesize_review": "生成审稿意见", "editor_check": "定稿核查"}.get(task)
+                    raise WorkflowError(f"{stage} · {exc}" if stage else str(exc)) from exc
             else:
                 raw = self._post(data) if deadline is None else self._post(data, deadline=deadline)
             if len(raw) <= MAX_MODEL_RESPONSE_BYTES:

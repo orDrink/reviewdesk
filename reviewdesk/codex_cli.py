@@ -44,28 +44,58 @@ def executable():
     raise CliError("未找到 Codex CLI。请安装 Codex 并完成登录，确保能运行 codex exec。")
 
 
+_BLOCKED_ITEMS = {
+    "command_execution": "命令执行",
+    "file_change": "文件修改",
+    "web_search": "联网检索",
+    "mcp_tool_call": "MCP 工具调用",
+    "collab_tool_call": "协作工具调用",
+    "sub_agent_activity": "子任务执行",
+    "dynamic_tool_call": "外部工具调用",
+}
+
+
 def _response(stdout):
+    """Accept only a completed text turn. Never include CLI payloads in job errors."""
     answer = None
     usage = {}
-    for line in stdout.decode("utf-8", "replace").splitlines():
-        if not line.startswith("{"):
+    finished = False
+    item_warning = False
+    for line in stdout.split(b"\n"):
+        line = line.strip()
+        if not line.startswith(b"{"):
             continue
         try:
             event = json.loads(line)
         except ValueError:
-            continue
-        if event.get("type") == "item.completed":
-            item = event.get("item", {})
-            if item.get("type") == "agent_message":
-                answer = item.get("text")
-            elif item.get("type") != "reasoning":
-                raise CliError("Codex 返回了非审稿事件，本次结果已弃用。")
-        if event.get("type") == "turn.completed":
-            usage = event.get("usage") or {}
-        if event.get("type") == "turn.failed":
-            raise CliError("Codex CLI 未完成请求。请检查登录状态、网络及剩余额度。")
+            raise CliError("Codex CLI 事件数据不完整，请重试。") from None
+        kind = event.get("type")
+        if kind in ("turn.failed", "error"):
+            raise CliError("Codex CLI 请求失败，请检查登录状态、网络及剩余额度。")
+        if kind in ("item.started", "item.updated", "item.completed"):
+            item = event.get("item")
+            name = item.get("type") if isinstance(item, dict) else None
+            if isinstance(name, str) and name in _BLOCKED_ITEMS:
+                raise CliError(f"Codex CLI 出现{_BLOCKED_ITEMS[name]}事件（{name}），已弃用本次结果。")
+            # An item-level error is nonfatal. It is never used as response text.
+            if name == "error":
+                item_warning = True
+            elif name == "agent_message":
+                if kind == "item.completed" and item.get("phase") in (None, "final_answer"):
+                    answer = item.get("text")
+            elif name not in ("reasoning", "todo_list"):
+                raise CliError("Codex CLI 返回未支持的任务事件，已弃用本次结果。请检查 CLI 版本。")
+            if finished:
+                raise CliError("Codex CLI 在请求结束后仍返回任务事件，已弃用本次结果。")
+        elif kind == "turn.completed":
+            finished = True
+            usage = event.get("usage") if isinstance(event.get("usage"), dict) else {}
+    if not finished:
+        raise CliError("Codex CLI 未返回完成标记（turn.completed），已弃用不完整的结果。")
     if not isinstance(answer, str) or not answer.strip():
-        raise CliError("Codex CLI 没有返回审稿结果，请确认已登录。")
+        if item_warning:
+            raise CliError("Codex CLI 返回异常提示（item.error），但没有最终答复。请检查连接后重试。")
+        raise CliError("Codex CLI 没有返回最终答复，请重试。")
     return json.dumps({"choices": [{"message": {"content": answer}, "finish_reason": "stop"}],
                        "usage": {"prompt_tokens": usage.get("input_tokens"),
                                  "completion_tokens": usage.get("output_tokens"),

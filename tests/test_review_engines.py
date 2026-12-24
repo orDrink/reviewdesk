@@ -48,6 +48,63 @@ class EngineTests(unittest.TestCase):
         with self.assertRaises(codex_cli.CliError):
             codex_cli._response(b'{"type":"item.completed","item":{"type":"command_execution"}}')
 
+    @staticmethod
+    def stream(*events):
+        return b"\r\n".join(json.dumps(e, ensure_ascii=False).encode() for e in events)
+
+    def test_cli_nonfatal_items_do_not_hide_a_completed_reply(self):
+        raw = self.stream(
+            {"type":"turn.started"},
+            {"type":"item.started","item":{"type":"todo_list","items":[]}},
+            {"type":"item.completed","item":{"type":"reasoning"}},
+            {"type":"item.completed","item":{"type":"error","message":"private diagnostic"}},
+            {"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"working"}},
+            {"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":'{"ok":true}'}},
+            {"type":"item.completed","item":{"type":"todo_list","items":[]}},
+            {"type":"turn.completed","usage":{"input_tokens":9,"cached_input_tokens":3,"output_tokens":5}})
+        result = json.loads(codex_cli._response(raw))
+        self.assertEqual(result["choices"][0]["message"]["content"], '{"ok":true}')
+        self.assertEqual(result["usage"]["prompt_cache_hit_tokens"],3)
+        self.assertNotIn("private diagnostic",str(result))
+
+    def test_cli_legacy_answer_and_unicode_separator(self):
+        text = '{"field":"one\u2028two"}'
+        raw = self.stream({"type":"item.completed","item":{"type":"agent_message","text":text}},
+                          {"type":"turn.completed"})
+        self.assertEqual(json.loads(codex_cli._response(raw))["choices"][0]["message"]["content"],text)
+
+    def test_cli_rejects_tools_at_every_stage_even_with_answer(self):
+        for stage in ("item.started","item.updated","item.completed"):
+            for name in ("command_execution","file_change","mcp_tool_call","web_search",
+                         "collab_tool_call","sub_agent_activity","unrecognized",None):
+                with self.subTest(stage=stage, name=name), self.assertRaises(codex_cli.CliError) as error:
+                    codex_cli._response(self.stream(
+                        {"type":stage,"item":{"type":name,"text":"private text"}},
+                        {"type":"item.completed","item":{"type":"agent_message","text":"{}"}},
+                        {"type":"turn.completed"}))
+                self.assertNotIn("private text",str(error.exception))
+                if name=="command_execution":
+                    self.assertIn(name,str(error.exception))
+
+    def test_cli_cannot_return_partial_or_failed_result(self):
+        reply = {"type":"item.completed","item":{"type":"agent_message","text":"{}"}}
+        done = {"type":"turn.completed"}
+        comment = {"type":"item.completed","item":dict(reply["item"],phase="commentary")}
+        for stream in (self.stream(comment,done),self.stream(reply),self.stream(reply,{"type":"turn.failed"}),
+                       self.stream({"type":"error"},reply,done),self.stream(done,reply),
+                       self.stream({"type":"item.completed","item":{"type":"error"}},done),
+                       b'{"type":\n'+self.stream(reply,done)):
+            with self.assertRaises(codex_cli.CliError):
+                codex_cli._response(stream)
+
+    def test_cli_front_matter_error_reports_stage(self):
+        config = workflow.engine_settings({}, "codex")
+        with patch.object(codex_cli,"executable",return_value="test"), \
+             patch.object(codex_cli,"complete",side_effect=codex_cli.CliError("CLI failure")):
+            client = workflow.ChatClient(config,True)
+            with self.assertRaisesRegex(workflow.WorkflowError,"摘要翻译.*CLI failure"):
+                client.complete({"task":"translate_front_matter"})
+
     def test_row_group_is_not_the_entire_table(self):
         facts = evidence.table_facts({4:"Table 2: Measured\nTest @ 1  2,001\nTest @ 2  2,002\n"
                                       "Test @ 3  2,003\nOther [4]  2,000"})

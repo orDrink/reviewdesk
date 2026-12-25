@@ -16,6 +16,23 @@
 .theme-field { min-width: 0; margin: 0; padding: 0; border: 0; }
 .theme-field legend { padding: 0; margin-bottom: 8px; font-size: .89rem; font-weight: 650; }
 .theme-choices { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+
+.dialog:has(#review-chat), .dialog:has(.diag-preview) { width: min(760px, 96vw); }
+#review-chat { display: grid; gap: 10px; overflow-wrap: anywhere; }
+#review-chat textarea { min-height: 76px; width: 100%; }
+#review-chat .spaced { margin-top: 0; }
+#review-chat select { max-width: 100%; }
+.chat-scope, .chat-change, .diag-preview { border: 1px solid var(--paper-rule); padding: 12px 16px; border-radius: 8px; }
+.chat-scope { background: var(--theme-tint); max-height: 130px; overflow: auto; }
+.chat-scope span { font-size: .86rem; margin-left: .75em; }
+.chat-scope p, .chat-log p { margin: 6px 0; white-space: pre-wrap; line-height: 1.65; }
+.chat-log { max-height: 38vh; overflow: auto; }
+.chat-log:empty { display:none; }
+.chat-log section { padding: 10px 4px; border-bottom: 1px solid var(--paper-rule); }
+.chat-log strong { color: var(--prussian); }
+.chat-log blockquote { border-left: 3px solid var(--prussian); margin: 9px 0; padding: 4px 12px; font-size: .9rem; }
+.diag-preview { background: var(--theme-tint); max-height: 36vh; overflow: auto; font-size: .88rem; }
+.issue-actions:has([data-action="ask-review"]) { flex-wrap: wrap; }
 .theme-choice { --swatch: #143e9e; display: flex; align-items: center; gap: 7px; min-height: 42px; padding: 7px 10px; border: 1px solid var(--paper-rule); border-radius: 3px; font-size: .89rem; font-weight: 550; cursor: pointer; }
 .theme-choice[data-theme-option="teal"] { --swatch: #126154; }
 .theme-choice[data-theme-option="plum"] { --swatch: #6a3979; }
@@ -156,3 +173,54 @@
 .assessment-grid p { font-size:.93rem; line-height:1.62; margin:7px 0; }
 .assessment-grid p[lang=en] { font-family:Georgia,serif; font-size:1rem; }
 @media(min-width:1000px) { .reader-grid:not(.reader-expanded) { grid-template-columns:minmax(0,1fr) clamp(313px,26vw,385px); } }
+
+/* Independent side panel, outside the re-rendered document area. */
+body { --chat-width: clamp(375px, 30vw, 530px); }
+#paper-chat {
+  position:fixed; z-index:25; inset:0 0 0 auto; width:min(100%, var(--chat-width));
+  display:flex; flex-direction:column; background:var(--paper-white); color:var(--ink);
+  border-left:1px solid var(--paper-rule); box-shadow:-8px 0 26px #102b5510;
+  font-size:14px; overflow:auto; overscroll-behavior:contain;
+}
+#chat-resume { position:fixed; right:22px; bottom:52px; z-index:15; box-shadow:var(--shadow); }
+@media(min-width:960px) {
+  .chat-open .editorial-shell { margin-right:var(--chat-width); --editorial-gutter:18px; }
+  .chat-open .masthead-inner { grid-template-columns:auto 1fr auto; gap:10px; }
+  .chat-open .reader-grid:not(.reader-expanded) { grid-template-columns:minmax(0,1fr) 254px; }
+}
+@media(max-width:1240px) {
+  .chat-open .reader-grid:not(.reader-expanded), .chat-open .review-workbench { grid-template-columns:minmax(0,1fr); }
+  .chat-open .masthead-inner { display:flex; flex-wrap:wrap; justify-content:space-between; }
+}
+#paper-chat header { padding:16px 18px; border-bottom:1px solid var(--paper-rule); }
+#paper-chat h2 { display:flex; align-items:center; gap:9px; margin:0; color:var(--prussian); font:700 19px var(--editorial-serif); }
+#paper-chat .text-button { font-size:13px; color:var(--prussian); }
+#pc-form { flex:1; display:grid; min-height:480px; grid-template-rows:auto minmax(120px,1fr) auto; grid-template-columns:minmax(0,1fr); }
+.pc-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.pc-file { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; font-size:13px; margin-bottom:10px; }
+.pc-source, .pc-compose { padding:13px 17px; }
+.pc-tabs { display:flex; padding:3px; border-radius:9px; background:var(--theme-tint); }
+.pc-tabs button { flex:1; padding:7px; background:transparent; color:inherit; border:0; border-radius:7px; }
+.pc-tabs button[aria-pressed=true] { color:var(--prussian); background:var(--paper-white); font-weight:650; box-shadow:0 1px 4px #163c7517; }
+#pc-findings { margin-top:10px; font-size:13px; }
+#pc-findings summary { font-weight:600; color:var(--prussian); cursor:pointer; }
+.pc-list { max-height:20vh; overflow:auto; padding:8px; background:var(--theme-tint); }
+.pc-list label,.pc-auth { display:flex; gap:8px; align-items:flex-start; margin:6px 0; line-height:1.55; }
+#paper-chat input[type=checkbox] { margin:3px 0; width:15px; height:15px; flex:none; accent-color:var(--prussian); }
+.pc-log { overflow-y:auto; position:relative; padding:16px; background:var(--paper); overflow-wrap:anywhere; border-block:1px solid var(--paper-rule); }
+.pc-welcome { padding:10px 0; }
+.pc-welcome h3 { margin:0; font-size:17px; }
+.pc-welcome p,.pc-row small,.pc-auth,.pc-citations { font-size:13px; color:var(--muted); line-height:1.6; }
+.pc-welcome button { padding:11px 12px; display:block; width:100%; margin:9px 0; text-align:left; border-radius:9px; color:var(--prussian); background:var(--paper-white); border:1px solid var(--paper-rule); }
+.pc-welcome button:hover { border-color:var(--prussian); }
+.pc-user { white-space:pre-wrap; margin:0 0 15px auto; width:fit-content; max-width:92%; padding:11px 14px; border-radius:13px 13px 2px 13px; background:var(--theme-highlight); }
+.pc-answer { margin-bottom:20px; line-height:1.65; }
+.pc-answer p { margin:6px 0 12px; white-space:pre-wrap; }
+.pc-answer strong { color:var(--prussian); }
+.pc-citations { margin:10px 0; background:var(--paper-white); border-left:3px solid var(--prussian); padding:8px 11px; }
+.pc-citations summary { cursor:pointer; }
+.pc-citations blockquote { margin:7px 0; }
+#pc-form :is(select,textarea) { font-size:14px; color:var(--ink); background:var(--paper-white); border:1px solid var(--paper-rule); border-radius:7px; padding:8px 10px; }
+#pc-form select { width:auto; max-width:70%; }
+#pc-form textarea { width:100%; min-height:65px; max-height:21vh; resize:vertical; margin:6px 0; }
+#pc-form .button { min-width:80px; }

@@ -28,6 +28,8 @@ def _candidate(key: str, item: dict, source: str, language: str, overrides: dict
     override = overrides.get(key, {})
     if override.get("original") == localized["comment"]:
         localized.update({field: override[field] for field in BILINGUAL_FIELDS if override.get(field)})
+        if override.get("revised"):
+            localized.update(revised=True, request="", request_zh="", request_en="")
     return {**item, **localized, "key": key, "source": source,
             "severity": item.get("severity") or "minor", "verified": item.get("verified", True)}
 

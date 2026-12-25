@@ -95,20 +95,21 @@ def retrieve(item, windows, weights):
         if quote and quote in text and page == item["page"]:
             continue
         shared = query & words
-        if not shared or (len(shared) < 2 and not (anchor & words)):
+        if not shared or (len(shared) < 2 and not (anchor & words) and not any(k.startswith("@") for k in shared)):
             continue
         score = sum(weights[k] * (1.6 if k in focus else 1) * (1.6 if k.startswith("@") else 1)
                     for k in sorted(shared))
         score += sum(weights[k] for k in sorted((anchor - query) & words)) * .22
         score += sum(weights[k] * (7 if k.startswith("@") else 3) for k in sorted(sought & shared))
         candidates.append((score, page, text, shared))
-    result, seen = [], set()
-    for _, page, text, shared in sorted(candidates, key=lambda x: -x[0]):
-        if result and (not shared - seen or page == result[0]["page"]):
+    result = []
+    ranked = sorted(candidates, key=lambda x: -x[0])
+    later = [r for r in ranked if r[1] > item["page"]]
+    for _, page, text, shared in ranked[:1] + later[:1] + ranked:
+        if any(ref["page"] == page for ref in result):
             continue
         result.append(dict(page=page, text=text))
-        seen.update(shared)
-        if len(result) == 2:
+        if len(result) == 3:
             break
     return result
 
@@ -208,7 +209,7 @@ def prepare(source, issues, evidence, coverage):
                   any(t[0].isdigit() for t in values & _terms(r["bindings"]+" "+r["reported"]))]
         hits[idx] = dict(index=idx, passages=refs, calculations=linked[:4])
         if refs:
-            e["source_hits"] = refs if _RISK.search(e["comment"]) else refs[:1]
+            e["source_hits"] = refs
         if linked:
             e["local_math"] = [math_rows[i] for i in linked[:3]]
     coverage["grounding"] = dict(records=list(hits.values()), calculations=math_rows, order=[])

@@ -12,6 +12,8 @@
   <link rel="stylesheet" href="/assets/editorial.css">
   <link rel="stylesheet" href="/assets/workspace-theme.css">
   <link rel="stylesheet" href="/assets/appearance.css">
+  <script src="/assets/assistant.js" defer></script>
+  <script src="/assets/conversation.js" defer></script>
   <script src="/assets/app.js" defer></script>
 </head>
 <body>
@@ -52,6 +54,8 @@
       </div>
     </footer>
   </div>
+  <aside id="paper-chat" hidden aria-label="论文对话"></aside>
+  <button type="button" id="chat-resume" class="button primary" data-action="paper-chat" hidden>继续对话</button>
   <dialog id="dialog" class="dialog"></dialog>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </body>

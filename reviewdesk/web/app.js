@@ -1637,7 +1637,7 @@ function renderIssue(issue, includeJump = true) {
   const status = Number(issue.page) > 0 ? `第 ${Number(issue.page)} 页${hasAnchor ? "" : " · 页级批注"}` : "未定位";
   const comment = issue.comment_zh || issue.comment || issue.comment_en;
   const english = issue.comment_en && issue.comment_en !== comment ? `<details class="issue-english"><summary>英文批注</summary><p lang="en">${html(issue.comment_en)}</p></details>` : "";
-  return `<article class="issue${active ? " active" : ""}" data-issue-id="${id}"><div class="issue-meta"><span class="status ${severity === "critical" ? "major" : severity}">${severityNames[severity]}</span><span class="small muted">${source} · ${status}</span></div>${issue.reviewer ? `<small class="muted">${originLabel(issue)}</small>` : ""}${priorityLabel(issue) ? `<p class="hint">${priorityLabel(issue)}　${html(issue.priority_reason || "")}</p>` : ""}${issue.category ? `<h3>${html(issue.category)}</h3>` : ""}<p>${html(comment)}</p>${english}${screeningLine(issue)}${issue.requires_check || issue.audit_status === "uncertain" ? `<p class="hint review-warning">${html(issue.manual_check || (issue.contradicted ? "存在反证，请先核对" : "证据待核实"))}</p>` : ""}${issue.quote ? `<blockquote>${html(issue.quote)}</blockquote>` : ""}${linkedEvidence(issue,true)}<div class="issue-actions">${includeJump && Number(issue.page) > 0 ? `<button type="button" class="text-button" data-action="issue-select" data-id="${id}">定位</button>` : ""}${issue.artifactId ? voteControls(issue) : `<button type="button" class="text-button" data-action="issue-edit" data-id="${id}">编辑</button><button type="button" class="text-button" data-action="issue-delete" data-id="${id}">删除</button>`}</div></article>`;
+  return `<article class="issue${active ? " active" : ""}" data-issue-id="${id}"><div class="issue-meta"><span class="status ${severity === "critical" ? "major" : severity}">${severityNames[severity]}</span><span class="small muted">${source} · ${status}</span></div>${issue.reviewer ? `<small class="muted">${originLabel(issue)}</small>` : ""}${priorityLabel(issue) ? `<p class="hint">${priorityLabel(issue)}　${html(issue.priority_reason || "")}</p>` : ""}${issue.category ? `<h3>${html(issue.category)}</h3>` : ""}<p>${html(comment)}</p>${english}${screeningLine(issue)}${issue.requires_check || issue.audit_status === "uncertain" ? `<p class="hint review-warning">${html(issue.manual_check || (issue.contradicted ? "存在反证，请先核对" : "证据待核实"))}</p>` : ""}${issue.quote ? `<blockquote>${html(issue.quote)}</blockquote>` : ""}${linkedEvidence(issue,true)}<div class="issue-actions">${includeJump && Number(issue.page) > 0 ? `<button type="button" class="text-button" data-action="issue-select" data-id="${id}">定位</button>` : ""}${issue.artifactId ? voteControls(issue)+findingTools(issue.key,issue.revised) : `<button type="button" class="text-button" data-action="issue-edit" data-id="${id}">编辑</button><button type="button" class="text-button" data-action="issue-delete" data-id="${id}">删除</button>`}</div></article>`;
 }
 
 function readerIssuesMarkup(file) {
@@ -1813,13 +1813,14 @@ function reviewProcess(artifact) {
   const plan = c.study_map, counts = c.audit_counts || {}, u = c.api_usage || {};
   const fmt = n => Number(n || 0).toLocaleString("zh-CN");
   const total = u.reported ? `${fmt(u.total)} tokens${u.reported < u.requests ? "（部分请求）" : ""}` : "未返回 token 用量";
-  const phases = {check_experiments:"实验条件与核图",verify_comparisons:"因果关系与反方审稿",verify_reviewer:"意见原句复判",author_rebuttal:"作者答辩",defend_critique:"反方冲突复判",design_comparisons:"实验设计检查",verify_public_text:"同篇正文核对",check_selection:"合并复核",compare_literature:"公开文献对照",study_map:"研究结构", review_block:"正文审读", challenge_findings:"反证复核", rank_findings:"匿名排序", recheck_priority:"优先级复查", synthesize_review:"汇总与决策", editor_check:"独立复核", summarize_support:"补充材料", summarize_revision:"版本对照", compress_review:"证据汇总", translate:"全文翻译", translate_front_matter:"摘要翻译"};
+  const phases = {resolve_questions:"后文回答复核",check_experiments:"实验条件与核图",verify_comparisons:"因果关系与反方审稿",verify_reviewer:"意见原句复判",author_rebuttal:"作者答辩",defend_critique:"反方冲突复判",design_comparisons:"实验设计检查",verify_public_text:"同篇正文核对",check_selection:"合并复核",compare_literature:"公开文献对照",study_map:"研究结构", review_block:"正文审读", challenge_findings:"反证复核", rank_findings:"匿名排序", recheck_priority:"优先级复查", synthesize_review:"汇总与决策", editor_check:"独立复核", summarize_support:"补充材料", summarize_revision:"版本对照", compress_review:"证据汇总", translate:"全文翻译", translate_front_matter:"摘要翻译"};
   const labels = {keep:"保留", narrow:"收窄表述", duplicate:"重复", refuted:"反证排除", uncertain:"待人工判断", unassessed:"超出复核范围"};
   const breakdown = Object.entries(labels).filter(([k]) => counts[k]).map(([k,label]) => `${label} ${fmt(counts[k])}`).join("　");
   const dual = c.dual_review;
   const adjust = c.decision_adjustment;
   return `<div class="review-process">
     <div class="review-process-line"><strong>${html(reviewDepthNames[c.review_depth])}</strong><span>${fmt(u.requests)} 次请求</span><span>${total}</span><span>工作流 ${fmt(c.workflow_seconds)} 秒</span>${c.read_cache_hit ? "<span>已复用本地解析</span>" : ""}</div>
+    ${c.answer_check ? `<p class="hint">后文回答复核 · 已核对 ${fmt(c.answer_check.checked)} / ${fmt(c.answer_check.requested)} 条 · 原文已回答 ${fmt(c.answer_check.answered)} 条 · 收窄 ${fmt(c.answer_check.partial)} 条 · 暂缓 ${fmt(c.answer_check.held)} 条${c.answer_check.status==="ok"?"":" · 复核不完整，请人工检查"}</p>`:""}
     ${dual ? `<details open><summary>独立双审 · 审读 ${fmt(dual.read_seconds)} 秒 · 交叉复核 ${fmt(dual.audit_seconds)} 秒</summary>
       ${Object.entries(readerLabels).map(([name,label]) => {
         const row = dual[name] || {};
@@ -1865,7 +1866,7 @@ function reviewProcess(artifact) {
 
 function auditDetails(issue) {
   if (!issue.audit_status && !issue.reviewer) return "";
-  const status = issue.editor_hold ? "定稿核查存疑，需人工确认" : ({keep:"复核保留",narrow:"已收窄表述",duplicate:"与其他意见重复",refuted:"存在反证",uncertain:"需人工判断",unassessed:"未单独复核"})[issue.audit_status] || "核查依据";
+  const status = issue.answer_status==="answered" ? "原文已回答" : issue.answer_status==="partial" ? "原文部分回答 · 已收窄" : issue.editor_hold ? "定稿核查存疑，需人工确认" : ({keep:"复核保留",narrow:"已收窄表述",duplicate:"与其他意见重复",refuted:"存在反证",uncertain:"需人工判断",unassessed:"未单独复核"})[issue.audit_status] || "核查依据";
   const jump = issue.audit_page && files().some(f=>f.kind === "pdf" && f.id === state.artifact?.file_id);
   return `<details class="review-quote"><summary>${originLabel(issue)}${issue.reviewer ? " · " : ""}${status}${priorityLabel(issue) ? " · "+priorityLabel(issue) : ""}</summary>
     ${screeningLine(issue)}
@@ -1967,7 +1968,7 @@ function reportEditor(artifact, openByDefault) {
       <summary>编辑与导出当前版本</summary>
       <div class="panel-body">
         <form id="report-form" data-artifact-id="${html(artifact.id)}">
-          <div class="report-edit-bar"><div class="report-edit-label"><label for="report-markdown">审稿意见</label><span class="control-hint">Markdown</span></div><div class="actions"><button type="button" class="button" data-action="report-focus" aria-pressed="${focused}">${focused ? "退出专注编辑" : "专注编辑"}</button><button class="button primary" type="submit" title="保存修订（Ctrl+S）">保存修订</button></div></div>
+          <div class="report-edit-bar"><div class="report-edit-label"><label for="report-markdown">审稿意见</label><span class="control-hint">Markdown</span></div><div class="actions"><button type="button" class="button" data-action="ask-review" data-editor="yes">改写选段</button><button type="button" class="button" data-action="report-focus" aria-pressed="${focused}">${focused ? "退出专注编辑" : "专注编辑"}</button><button class="button primary" type="submit" title="保存修订（Ctrl+S）">保存修订</button></div></div>
           <textarea id="report-markdown" name="markdown" class="report-area" spellcheck="false" required>${html(markdown)}</textarea>
           <p class="hint report-edit-status" id="report-draft-status" data-dirty="${dirty}" role="status">${dirty ? "有未保存的修订，请先保存再导出。" : "当前版本已保存"}</p>
           <p class="hint report-export-hint">作者版导出只包含给作者的内容，编辑保密意见可另行导出。</p>
@@ -2044,7 +2045,7 @@ function candidateCard(issue, session) {
   }).join("");
   const index = html(issue.key);
   return `<article class="review-candidate"><div class="review-candidate-meta"><label class="check review-candidate-check"><input type="checkbox" form="review-compose" name="review_issue" value="${index}"${issue.excluded ? " disabled" : ""}${session.selected.has(issue.key) ? " checked" : ""}><span class="status ${style}">${html(severityNames[issue.severity] || "意见")}</span><span class="review-candidate-category">${html(issue.category || (issue.source === "manual" ? "手工批注" : "审稿意见"))}</span></label><small class="muted">${html([issue.source === "manual" ? "手工" : issue.ocr_quote ? "AI · OCR 待核对" : "AI", where].filter(Boolean).join(" · "))}</small></div>
-    <div class="candidate-flags">${issue.source === "ai" ? `<span class="status">${issue.recommended ? "AI 推荐" : "候选"}</span><small>${html(decisionLabels[issue.decision] || "待决定")}</small>` : ""}
+    <div class="candidate-flags">${state.artifact?.file_id ? findingTools(issue.key,issue.revised) : ""}${issue.source === "ai" ? `<span class="status">${issue.recommended ? "AI 推荐" : "候选"}</span><small>${html(decisionLabels[issue.decision] || "待决定")}</small>` : ""}
     ${where && state.artifact.file_id && pdfFiles().some(x=>x.id===state.artifact.file_id) ? `<button type="button" class="text-button" data-action="open-pdf" data-id="${html(state.artifact.file_id)}" data-page="${Number(issue.page)}" data-key="${index}">定位原页</button>` : ""}</div>
     ${issue.excluded || issue.manual_check ? `<p class="hint review-warning">${html(issue.manual_check || (issue.contradicted ? "存在反证" : "原文引句未能唯一匹配"))} · 请先到 PDF 核实后采纳</p>` : ""}
     <div class="review-candidate-text${session.display_language === "bilingual" ? " paired" : ""}">${comment || '<p class="hint">该语言版本待补齐。</p>'}</div>${auditDetails(issue)}${linkedEvidence(issue)}${issue.quote ? `<details class="review-quote"><summary>${issue.ocr_quote ? "OCR 引文，需对照原页" : "原文证据"}</summary><blockquote>${html(issue.quote)}</blockquote>${where && files().some(file => file.id === state.artifact?.file_id && file.kind === "pdf") ? `<button type="button" class="text-button" data-action="open-pdf" data-id="${html(state.artifact.file_id)}" data-page="${Number(issue.page)}">对照 PDF 第 ${Number(issue.page)} 页</button>` : ""}</details>` : ""}</article>`;
@@ -2127,7 +2128,7 @@ function jobsMarkup() {
   const status = {queued: "已排队", running: "处理中", completed: "已完成", failed: "失败", cancelled: "已取消"}[job.state] || job.state;
   const progress = Math.max(0, Math.min(1, Number(job.progress) || 0));
   const detail = job.error || job.message || "";
-  return `<div class="notice job-banner${job.state === "failed" ? " error" : ""}" role="status"><div class="work-progress"><strong>${html(modeNames[job.mode] || "自动化任务")} · ${html(status)}</strong>${active ? `<progress value="${progress}" max="1" aria-label="任务进度"></progress><span>${Math.round(progress * 100)}%</span>` : ""}${detail && detail !== status ? `<span>${html(detail)}</span>` : ""}</div>${active ? `<button class="button" type="button" data-action="cancel-job" data-id="${html(job.id)}">取消任务</button>` : ""}</div>`;
+  return `<div class="notice job-banner${job.state === "failed" ? " error" : ""}" role="status"><div class="work-progress"><strong>${html(modeNames[job.mode] || "自动化任务")} · ${html(status)}</strong>${active ? `<progress value="${progress}" max="1" aria-label="任务进度"></progress><span>${Math.round(progress * 100)}%</span>` : ""}${detail && detail !== status ? `<span>${html(detail)}</span>` : ""}</div><button class="text-button" type="button" data-action="diagnostics" data-id="${html(job.id)}">运行报告与反馈</button>${active ? `<button class="button" type="button" data-action="cancel-job" data-id="${html(job.id)}">取消任务</button>` : ""}</div>`;
 }
 
 function manuscriptPage() {
@@ -2137,7 +2138,7 @@ function manuscriptPage() {
   const mainAction = item.awaiting_pdf ? button("补传 PDF", "add-files", "upload", "primary") : button("自动化处理", "start-full", "spark", "primary");
   const completion = state.tab === "report" ? "" : item.final_review ? button("查看定稿", "view-final-review", "check") : button("完成审稿", "complete-review", "check");
   const status = statusLabel(item.status, Boolean(item.final_review));
-  return `<section class="page-heading detail-heading"><div><h1>${html(item.title || "未命名稿件")}</h1><div class="detail-meta">${item.journal ? `<span>${html(item.journal)}</span>` : ""}${item.manuscript_number ? `<span>${html(item.manuscript_number)}</span>` : ""}${status}${awaitingPdfLabel(item)}<span>${icon("calendar", 16)} ${dueLabel(item.due_date, isOpen(item))}</span></div></div><div class="actions">${button("编辑信息", "edit-metadata", "edit")}${completion}${mainAction}</div></section><div id="job-banner">${jobsMarkup()}</div><nav class="tabs" aria-label="稿件工作区">${tabs.map(([key, name]) => `<a href="${manuscriptURL(item.id, key)}" class="tab"${state.tab === key ? ' aria-current="page"' : ""}>${name}</a>`).join("")}</nav><div id="manuscript-pane">${content}</div>`;
+  return `<section class="page-heading detail-heading"><div><h1>${html(item.title || "未命名稿件")}</h1><div class="detail-meta">${item.journal ? `<span>${html(item.journal)}</span>` : ""}${item.manuscript_number ? `<span>${html(item.manuscript_number)}</span>` : ""}${status}${awaitingPdfLabel(item)}<span>${icon("calendar", 16)} ${dueLabel(item.due_date, isOpen(item))}</span></div></div><div class="actions">${button("编辑信息", "edit-metadata", "edit")}${completion}${!item.awaiting_pdf ? button("论文对话","paper-chat","message") : ""}${mainAction}</div></section><div id="job-banner">${jobsMarkup()}</div><nav class="tabs" aria-label="稿件工作区">${tabs.map(([key, name]) => `<a href="${manuscriptURL(item.id, key)}" class="tab"${state.tab === key ? ' aria-current="page"' : ""}>${name}</a>`).join("")}</nav><div id="manuscript-pane">${content}</div>`;
 }
 
 function displayError(error) {
@@ -2488,6 +2489,7 @@ async function route() {
     catch { state.route = "library"; }
   }
   if (state.route === "library") state.filter = new URLSearchParams(rawQuery).get("filter") || "all";
+  if (state.route !== "manuscript" || id !== state.manuscript?.id) paperChat.clear();
   if (state.route !== "manuscript") endWordMode();
   if (state.route === "manuscript") {
     if (previousRoute !== "manuscript" || String(state.manuscript?.id) !== id) {
@@ -2526,6 +2528,7 @@ async function route() {
     if (state.route === "manuscript") {
       setManuscript(data);
       await loadArtifact();
+      paperChat.sync();
     } else if (state.route === "settings") [state.settings, state.inboxSettings, state.mailSettings] = data;
     else state.manuscripts = Array.isArray(data) ? data : data?.items || [];
     if (ticket === routeTicket) {
@@ -3537,6 +3540,9 @@ const actionHandlers = {
       control.disabled = false;
     }
   },
+  "ask-review": askReview,
+  "paper-chat": paperChat.open,
+  "diagnostics": openDiagnostics,
   "dialog-close": () => dialog.close(),
   "calendar-prev": () => { state.calendar = new Date(state.calendar.getFullYear(), state.calendar.getMonth() - 1, 1); state.selectedDate = ""; updateCalendar(); },
   "calendar-next": () => { state.calendar = new Date(state.calendar.getFullYear(), state.calendar.getMonth() + 1, 1); state.selectedDate = ""; updateCalendar(); },
@@ -3710,6 +3716,7 @@ document.addEventListener("change", async event => {
       state.issueScope = "all"; state.annotationId = "";
       endWordMode();
       state.fileId = field.value;
+      paperChat.clear();
       state.pdfExplicit = true;
       await loadReaderCandidates();
       setPage(1);
@@ -3721,6 +3728,7 @@ document.addEventListener("change", async event => {
       document.querySelector(".review-card-stack").innerHTML = candidateListMarkup(session);
     }
     if (field.id === "reader-review") {
+      paperChat.clear();
       await loadReaderCandidates(field.value);
       if (state.tab === "pdf") {
         if (state.readerData) state.artifactId = state.readerData.artifactId;
@@ -3734,6 +3742,7 @@ document.addEventListener("change", async event => {
     if (field.id === "reader-issue-filter") updateIssueFilter(field.value);
     if (field.id === "page-number") setPage(field.value);
     if (field.id === "artifact-select") {
+      paperChat.clear();
       const routeBefore = routeTicket;
       await loadArtifact(field.value);
       if (routeBefore === routeTicket) {

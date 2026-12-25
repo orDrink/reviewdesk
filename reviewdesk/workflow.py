@@ -1486,6 +1486,19 @@ def _make_review(
             research_questions.finish(plan, issues, recommended, coverage)
             for i, item in enumerate(recommended):
                 item["recommendation_rank"] = i
+    # A short single excerpt was already read whole by the initial audit.
+    if (full_text and recommended and coverage.get("review_depth") in ("standard", "deep")
+            and (len(full_text) > 1 or len(next(iter(full_text.values()))) > 420)):
+        from . import review_followup
+        check_progress("回查定稿问题是否已在后文回答")
+        try:
+            summary = review_followup.resolve(client, _structured, issues, recommended, full_text, coverage)
+            reply["context_summary"] = summary or {}
+        except WorkflowError:
+            coverage.setdefault("answer_check", {})["status"] = "unavailable"
+        if coverage.get("answer_check", {}).get("held"):
+            review_trace.finish(issues, recommended, coverage)
+            research_questions.finish(plan, issues, recommended, coverage)
     coverage["recommended_issues"] = len(recommended)
     review_grounding.reorder(issues, recommended, coverage)
     if coverage.get("comparison_check", {}).get("status") == "ok":

@@ -4,11 +4,17 @@
 
 **ReviewDesk 是一个本地运行的个人论文审稿工作区。** 适合需要同时跟进多份期刊邀请、频繁核对 PDF 原文、并整理可提交意见的审稿人。它把通知、原稿、截止日期、译文、批注和审稿意见放在同一条稿件记录里。
 
-[下载 Windows x64 桌面版 v0.17.1](https://github.com/orDrink/reviewdesk/releases/download/v0.17.1/ReviewDesk-Setup.exe) · [对应源码](https://github.com/orDrink/reviewdesk/releases/download/v0.17.1/ReviewDesk-v0.17.1-source.zip) · [发行说明](https://github.com/orDrink/reviewdesk/releases/tag/v0.17.1) · [图文使用教程](docs/USER-GUIDE.md) · [AGPLv3 许可证](LICENSE)
+[下载 Windows x64 桌面版 v0.19.0](https://github.com/orDrink/reviewdesk/releases/download/v0.19.0/ReviewDesk-Setup.exe) · [对应源码](https://github.com/orDrink/reviewdesk/releases/download/v0.19.0/ReviewDesk-v0.19.0-source.zip) · [发行说明](https://github.com/orDrink/reviewdesk/releases/tag/v0.19.0) · [图文使用教程](docs/USER-GUIDE.md) · [AGPLv3 许可证](LICENSE)
 
 ![ReviewDesk 工作台。左侧为稿件统计和待审列表，右侧为蓝晒插图及截止日历，画面使用合成示例](docs/images/01-overview.webp)
 
-## v0.17.1 · 修复 Codex CLI 翻译和审稿中断
+## v0.19.0 · 和论文对话
+
+在稿件页点击 **论文对话**。右侧窗口可以和 PDF 同时使用，切换到审稿意见后可选多条 AI 意见一起核对。可问“意见 #1 是否已在后文回答？”或“哪一条最影响主要结论？”，再点击回答中的引文查看原页。支持当前配置的模型和 Codex CLI。[图文教程](docs/USER-GUIDE.md#论文对话)
+
+标准和深度审稿增加后文核查。单条意见和草稿选段可在确认后改写。运行报告仅导出预定义的问题分类和统计信息，需自行确认后分享。
+
+## Codex CLI 翻译和审稿中断排查
 
 旧版可能在收到 Codex 进度列表或非致命提示后丢弃有效结果。新版会等待任务正常完成，只采用最终答复。遇到命令执行、文件修改、联网检索等事件时仍会停止并提示原因。若任务失败，请先看提示中的处理环节，再决定是否重试。[Codex CLI 使用与排查](docs/USER-GUIDE.md#codex-cli-翻译与审稿排查)
 
@@ -82,7 +88,7 @@
 
 ## 安装 Windows 桌面版
 
-1. 在 Windows 10 或 11 的 x64 系统上下载并运行安装程序。安装范围为当前 Windows 帐户。从 v0.1.2 或更早版本升级时，请先关闭 ReviewDesk，再手动运行 v0.17.1 安装程序。 [ReviewDesk-Setup.exe](https://github.com/orDrink/reviewdesk/releases/download/v0.17.1/ReviewDesk-Setup.exe) · [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.17.1/ReviewDesk-Setup.sha256)
+1. 在 Windows 10 或 11 的 x64 系统上下载并运行安装程序。安装范围为当前 Windows 帐户。从 v0.1.2 或更早版本升级时，请先关闭 ReviewDesk，再手动运行 v0.19.0 安装程序。 [ReviewDesk-Setup.exe](https://github.com/orDrink/reviewdesk/releases/download/v0.19.0/ReviewDesk-Setup.exe) · [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.19.0/ReviewDesk-Setup.sha256)
 2. 从开始菜单打开 **ReviewDesk**。首次启动可选择已有稿件库的 `data` 文件夹，或使用桌面版的默认稿件库。
 3. Windows 安装版 v0.1.3 起，默认在启动时从 GitHub 检查新版本并自动下载更新包。可在「模型与设置 → 软件更新」调整这两项设置。下载完成后点「退出并安装」并确认，再按 Windows 安装向导操作。升级后可继续使用原有稿件库。 [最新发布](https://github.com/orDrink/reviewdesk/releases/latest) · [安装、校验与备份说明](docs/WINDOWS-DESKTOP.md)
 
@@ -91,7 +97,7 @@
 <details>
 <summary>从源码启动浏览器版</summary>
 
-在 Windows 安装 Python 3.11，解压源码 ZIP 后双击 `start.cmd`。首次启动会安装依赖，完成后浏览器打开 `http://127.0.0.1:8765/`。保持启动窗口打开，关闭时可按 `Ctrl+C`。 [v0.17.1 源码 ZIP](https://github.com/orDrink/reviewdesk/releases/download/v0.17.1/ReviewDesk-v0.17.1-source.zip)
+在 Windows 安装 Python 3.11，解压源码 ZIP 后双击 `start.cmd`。首次启动会安装依赖，完成后浏览器打开 `http://127.0.0.1:8765/`。保持启动窗口打开，关闭时可按 `Ctrl+C`。 [v0.19.0 源码 ZIP](https://github.com/orDrink/reviewdesk/releases/download/v0.19.0/ReviewDesk-v0.19.0-source.zip)
 
 如需更换端口或存放位置，可以在 PowerShell 中执行以下命令。
 
@@ -107,9 +113,9 @@
 
 ReviewDesk 软件以 GNU Affero 通用公共许可证第 3 版发布。稿件、审稿记录和凭据由使用者在本机管理。 [许可证全文](LICENSE)
 
-v0.17.1 Windows 安装包使用 PyMuPDF 1.28.2 和 MuPDF 1.28.2。项目源码及构建脚本见本版源码包，两项 PDF 组件使用原先发布的同版本源码归档。
+v0.19.0 Windows 安装包使用 PyMuPDF 1.28.2 和 MuPDF 1.28.2。项目源码及构建脚本见本版源码包，两项 PDF 组件使用原先发布的同版本源码归档。
 
-- [ReviewDesk v0.17.1 源码及构建脚本](https://github.com/orDrink/reviewdesk/releases/download/v0.17.1/ReviewDesk-v0.17.1-source.zip)
+- [ReviewDesk v0.19.0 源码及构建脚本](https://github.com/orDrink/reviewdesk/releases/download/v0.19.0/ReviewDesk-v0.19.0-source.zip)
 - [PyMuPDF 1.28.2 源码](https://github.com/orDrink/reviewdesk/releases/download/v0.1.0/pymupdf-1.28.2.tar.gz)
 - [MuPDF 1.28.2 源码](https://github.com/orDrink/reviewdesk/releases/download/v0.1.0/mupdf-1.28.2-source.tar.gz)
 

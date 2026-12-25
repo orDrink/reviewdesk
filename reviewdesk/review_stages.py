@@ -276,6 +276,15 @@ def audit(client, call, issues, evidence, source, roles, replies, plan, coverage
         payload["instruction"] += review_evidence.RULES + (
             " For each finding identify strongest contrary evidence before deciding. Withhold unsupported "
             "negative claims as uncertain. Merge issues sharing the same mechanism, not independent errors.")
+        from . import review_followup
+        payload["instruction"] += review_followup.RULE + (
+            " Return refuted with the answering evidence_page and evidence_quote for redundant requests,"
+            " narrow for a partly answered request.")
+        gaps = [e for e in group if review_followup.QUESTION.search(e["comment"])]
+        if gaps:
+            extra = review_followup.passages(source, gaps, 9000 if large else 2600)
+            payload["possible_answers"] = extra
+            checked_pages.update(r["page"] for r in extra)
         if bound:
             from . import review_grounding
             payload["instruction"] += review_grounding.AUDIT
@@ -380,7 +389,12 @@ def guard_decision(reply, chosen, coverage, editor=None):
     original = reply["recommendation"]
     major = any(i["severity"] == "major" and i["kind"] == "core" for i in chosen)
     replacement, zh, en = None, "", ""
-    if coverage.get("comparison_check", {}).get("held") or coverage.get("balance_holds"):
+    if any(coverage.get("answer_check", {}).get(k) for k in ("held", "partial")):
+        replacement, zh, en = ("undecided", "上下文复核调整了部分意见，请根据保留意见重新判断。",
+                                "Reassess the decision using the findings retained after context review.")
+        reply = {**reply, "overview": {}, "confidential_comments": "", "summary": "",
+                 "summary_zh": zh, "summary_en": en, **reply.get("context_summary", {})}
+    elif coverage.get("comparison_check", {}).get("held") or coverage.get("balance_holds"):
         # Do not repeat a potentially false allegation in the original rationale or overview.
         replacement, zh, en = ("undecided", "核心意见有事实依据待核查，请核对原文后决定。",
                                 "Check flagged premises against the manuscript before deciding.")

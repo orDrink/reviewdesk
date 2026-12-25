@@ -25,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 from starlette.background import BackgroundTask
 
-from . import __version__, exports, local_ocr, pdf_reading, reports, revision_review, translation, workflow
+from . import __version__, diagnostics, exports, local_ocr, pdf_reading, reports, review_followup, revision_review, translation, workflow
 from .backup import BackupError
 from .inbox import InboxChanged, PdfInbox
 from .mail_source import extract_review_links
@@ -117,6 +117,32 @@ class SelectionTranslation(BaseModel):
     target: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     allow_ai: StrictBool = False
     allow_remote: StrictBool = False
+
+
+class DialogueMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str = Field(min_length=1, max_length=4500)
+
+
+class DialogueRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=1800)
+    history: list[DialogueMessage] = Field(default_factory=list, max_length=6)
+    artifact_id: str = Field(default="", max_length=100)
+    key: str = Field(default="", max_length=130)
+    review_keys: list[str] = Field(default_factory=list, max_length=32)
+    selection: str = Field(default="", max_length=3500)
+    engine: Literal["configured", "codex"] = "configured"
+    target: str = Field(pattern=r"^[0-9a-f]{64}$")
+    allow_ai: StrictBool = False
+    allow_remote: StrictBool = False
+
+
+class CandidateRevision(BaseModel):
+    key: str = Field(min_length=1, max_length=130)
+    previous_zh: str
+    previous_en: str
+    zh: str = Field(min_length=1, max_length=1600)
+    en: str = Field(min_length=1, max_length=1600)
 
 
 class RemoteConsent(BaseModel):
@@ -909,6 +935,78 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
         settings = desk.authorized_model(form.allow_ai, form.allow_remote, form.target)
         return translation.translate_selection(text, form.language, settings, form.allow_remote)
 
+    def finding(artifact_id, key, file_id):
+        artifact, _, view = desk.review_context(artifact_id)
+        if artifact["file_id"] == file_id:
+            for entry in view["issues"] + view["excluded"]:
+                if entry["key"] == key:
+                    return entry
+        raise ValueError("意见与当前文件不匹配。")
+
+    @app.post("/api/files/{file_id}/discuss")
+    def discuss(file_id: str, form: DialogueRequest):
+        if not form.allow_ai:
+            raise HTTPException(403, "请先确认使用权限。")
+        settings = workflow.engine_settings(desk.settings(), form.engine)
+        if form.target != selection_target(settings):
+            raise HTTPException(409, "模型设置已变更，请重新打开对话确认。")
+        if settings["is_remote"] and not form.allow_remote:
+            raise HTTPException(403, "请确认允许发送本次对话和相关稿件片段。")
+        if not form.question.strip():
+            raise ValueError("请输入问题。")
+        file = desk.library.get_file(file_id)
+        review = []
+        if form.review_keys:
+            if not form.artifact_id or form.key or form.selection:
+                raise ValueError("请单独选择需要讨论的审稿意见。")
+            artifact, _, view = desk.review_context(form.artifact_id)
+            if artifact["file_id"] != file_id:
+                raise ValueError("审稿版本与论文文件不一致。")
+            allowed = {row["key"]: row for row in view["issues"] + view["excluded"] if row["source"] == "ai"}
+            for key in dict.fromkeys(form.review_keys):
+                if key not in allowed:
+                    raise ValueError("该意见已变更，请重新选择。")
+                row = allowed[key]
+                review.append(dict(number=int(key.split(":")[1])+1, page=row.get("page"),
+                                   comment=(row.get("comment_zh") or row["comment"])[:350],
+                                   english=(row.get("comment_en") or "")[:420],
+                                   quote=(row.get("quote") or "")[:180],
+                                   recommended=bool(row.get("recommended")), decision=row.get("decision")))
+        issue = finding(form.artifact_id, form.key, file_id) if form.key else None
+        pages, _ = desk.review_source(file, lambda: None)
+        source = {p["page"]: p["text"] for p in pages if p["text"].strip()}
+        if not source:
+            raise ValueError("该文件没有可供复核的文字，请先检查 OCR 结果。")
+        client = workflow.ChatClient(settings, form.allow_remote)
+        return review_followup.discuss(client, source, form.question, [m.model_dump() for m in form.history],
+                                       issue, form.selection, review)
+
+    @app.post("/api/artifacts/{artifact_id}/revise-candidate")
+    def revise_candidate(artifact_id: str, form: CandidateRevision):
+        with desk.lock:
+            artifact, manuscript, _ = desk.review_context(artifact_id)
+            item = finding(artifact_id, form.key, artifact["file_id"])
+            if not form.en.strip() or not form.zh.strip():
+                raise ValueError("请保留中英文两种表述。")
+            if (form.previous_zh, form.previous_en) != (item["comment_zh"], item["comment_en"]):
+                raise HTTPException(409, "这条意见已经被编辑，请刷新后重新核对。")
+            edit = dict(original=item["comment"], comment_zh=form.zh.strip(), comment_en=form.en.strip(),
+                        revised=True)
+            updated = desk.state.update_review_fields(artifact_id, {"candidate_overrides": {form.key: edit}})
+            return reports.candidate_review(updated, manuscript)
+
+    @app.get("/api/jobs/{job_id}/diagnostics")
+    def job_diagnostics(job_id: str, category: str = "other", key: str = "", download: bool = False,
+                        where: str = "unknown", expected: str = "unknown"):
+        job = desk.state.job(job_id)
+        artifacts = [a for a in desk.state.artifacts(job["manuscript_id"]) if a["job_id"] == job_id]
+        latest = next((a for a in artifacts if a["kind"] == "review"), artifacts[0] if artifacts else None)
+        data = desk.state.artifact(latest["id"])["data"] if latest else {}
+        item = finding(latest["id"], key, job["file_id"]) if key and latest else None
+        result = diagnostics.report(job, data, category, item, where, expected)
+        headers = {"Content-Disposition": 'attachment; filename="ReviewDesk-diagnostics.json"'} if download else {}
+        return Response(json.dumps(result, ensure_ascii=False, indent=2), media_type="application/json", headers=headers)
+
     @app.get("/api/files/{file_id}/annotated.pdf")
     def annotated_pdf(file_id: str):
         file = desk.library.get_file(file_id)
@@ -1082,6 +1180,7 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
     def get_settings():
         settings = workflow.public_settings(desk.settings())
         return {**settings, "selection_target": selection_target(settings), "supports_notification_analysis": True,
+                "codex_target": selection_target(workflow.engine_settings({}, "codex")),
                 "can_hybrid": workflow.official_deepseek(settings["provider"], settings["base_url"]),
                 "local_ocr_available": desk.ocr.status()["available"]}
 

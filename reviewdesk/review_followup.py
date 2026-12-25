@@ -1,5 +1,7 @@
 """Re-read a question across physical pages. Search hits alone never decide it."""
 import re
+import unicodedata
+from . import article_profile
 from collections import Counter
 
 from . import review_grounding as rg
@@ -149,52 +151,155 @@ def resolve(client, call, issues, selected, source, coverage):
                 if isinstance(reply.get(k), str) and reply[k].strip()}
 
 
-def discuss(client, source, question, history, issue, selection, review=None):
+
+def _indexed(text):
+    # Keep scientific signs and superscripts distinct. Expand typographic ligatures only.
+    chars, offsets = [], []
+    for i, ch in enumerate(text):
+        if ch.isspace() or ch in "\u00ad\u200b":
+            continue
+        for c in (unicodedata.normalize("NFKC", ch) if "\ufb00" <= ch <= "\ufb06" else ch):
+            chars.append(c)
+            offsets.append(i)
+    return "".join(chars), offsets
+
+
+def _matches(out, refs):
+    rows = out.get("citations")
+    rows = list(rows[:10]) if isinstance(rows, list) else []
+    rows += [dict(quote=q) for q in re.findall(r'[“「"]([^”」"]{10,300})[”」"]', out.get("answer", ""))[:8]]
+    found = []
+    index = [(ref, _indexed(ref["text"])[0]) for ref in refs]
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("quote"), str):
+            continue
+        quote = row["quote"].strip(' \t\n“”"「」')
+        if not 10 <= len(quote) <= 500:
+            continue
+        key = _indexed(quote)[0]
+        if len(key) < 8:
+            continue
+        hits = [(ref, text.index(key)) for ref, text in index if key in text]
+        preferred = [hit for hit in hits if str(hit[0]["page"]) == str(row.get("page"))]
+        if preferred:
+            hits = preferred
+        if len({h[0]["page"] for h in hits}) != 1:
+            continue
+        ref, offset = hits[0]
+        positions = _indexed(ref["text"])[1]
+        original = ref["text"][positions[offset]:positions[offset+len(key)-1]+1]
+        item = dict(page=ref["page"], quote=rg._clean(original))
+        if item not in found:
+            found.append(item)
+    return found[:4]
+
+
+def _read_all(client, source, context, budget):
+    from . import workflow
+    blocks = workflow._review_blocks(dict(sorted(source.items())), budget)
+    if len(blocks) == 1:
+        return blocks[0], [], 1
+    notes = []
+    # Reduce only notes, never the original text. Each final batch retains the same question.
+    def digest(parts, refs, task):
+        payload = dict(context, task=task, passages=refs, section_notes=parts,
+                       instruction=RULE + context["criteria"] +
+                       " Read ALL supplied material for the current question, including later explanations. "
+                       "Return JSON with analysis_zh (under 320 Chinese characters, physical page numbers, "
+                       "support, counterevidence, named examples, limits and unresolved questions) and "
+                       "citations (up to three objects with page and exact continuous quote of 10-150 "
+                       "source characters). State if irrelevant. No invented evidence or whole-document verdict.")
+        response = workflow._structured(client, payload, lambda x: isinstance(x.get("analysis_zh"), str)
+                                        and bool(x["analysis_zh"].strip()), max_tokens=1150)
+        return dict(first=(parts[0]["first"] if parts else refs[0]["page"]),
+                    last=(parts[-1]["last"] if parts else refs[-1]["page"]),
+                    analysis_zh=response["analysis_zh"][:500],
+                    evidence=[dict(page=c["page"], text=c["quote"][:220]) for c in _matches(response, refs)[:3]])
+
+    for i, block in enumerate(blocks, 1):
+        try:
+            notes.append(digest([], block, "dialogue_read"))
+        except workflow.WorkflowError as exc:
+            raise workflow.WorkflowError(f"全文通读在第 {i}/{len(blocks)} 段中断，未完成综合判断。{exc}") from exc
+    # Preserve every section even for small-context clients or exceptionally long manuscripts.
+    width = 16 if client.extended else 2
+    while len(notes) > width:
+        reduced = []
+        for pos in range(0, len(notes), width):
+            group = notes[pos:pos+width]
+            refs = [ref for n in group for ref in n.pop("evidence")]
+            reduced.append(digest(group, refs, "dialogue_reduce"))
+        notes = reduced
+    evidence = [ref for n in notes for ref in n.pop("evidence")]
+    return evidence, notes, len(blocks)
+
+
+def discuss(client, source, question, history, issue, selection, review=None, *,
+            reading="full", article_type="auto", extraction=None, total_pages=0):
     from . import workflow
     focus = {k: issue.get(k) for k in ("page", "quote", "comment_zh", "comment_en", "audit_page", "audit_quote")} if issue else {}
     query = " ".join([question, selection or "", *(str(v or "") for v in focus.values()),
                       *(m["text"][:400] for m in history[-4:] if m["role"] == "user")])
-    # Always use a bounded selection, including the candidate's own anchor where available.
-    limit = (12500 if client.extended else 6000) if issue or selection else (36000 if client.extended else 9000)
-    # Keep physical page numbers. Include both sections of short papers. For long papers,
-    # reserve a share for overview and a share for specific findings and prior questions.
+    kind = article_profile.detect(source, article_type)
     review = review or []
-    requested = {int(n) for n in re.findall(r"(?:第|意见|#|comment\s*)\s*([1-9]\d{0,2})(?!\s*页)", question, re.I)}
-    related = [r for r in review if r["number"] in requested] or review
-    queries = [dict(page=focus.get("page"), comment=query, quote=focus.get("quote"))]
-    queries.extend(dict(page=r["page"], comment=r["english"] or r["comment"], quote=r["quote"])
-                   for r in related[:12])
-    if len(queries) > 1:
-        queries[0]["comment"] += " " + " ".join(r["english"][:140] for r in related[:3])
-    entire = not (issue or selection) and sum(len(t) for t in source.values()) <= limit
-    refs = passages(source, queries, limit if entire else limit*3//4, whole=entire)
-    for n, q in [(focus.get("page"), focus.get("quote")), (focus.get("audit_page"), focus.get("audit_quote"))]:
-        if n in source and q:
-            text = rg._clean(source[n])
-            offset = text.find(rg._clean(q))
-            if offset >= 0:
-                refs.insert(0, dict(page=n, text=text[max(0, offset-300):offset+len(q)+400]))
-    # A Chinese question may have no literal hits in English. Sample across the
-    # manuscript instead of silently presenting only the first page.
-    if not entire and not focus and not EXPLICIT_PAGE.search(question):
-        numbers = sorted(source)
-        size = min(16, len(numbers))
-        free = max(0, limit - sum(len(r["text"]) for r in refs))
-        for i in range(size):
-            n = numbers[round(i*(len(numbers)-1)/max(1,size-1))]
-            if not any(r["page"] == n for r in refs):
-                refs.append(dict(page=n, text=rg._clean(source[n])[:free//size]))
-    payload = dict(task="review_dialogue", question=question, history=history, finding=focus,
-                   review_comments=review, text_coverage="all extracted text" if entire else "excerpts",
-                   selected_draft=selection or "", passages=refs,
+    extraction = extraction or {}
+    total = max(total_pages or 0, extraction.get("total_pages") or 0, len(source))
+    risks = {k: extraction[k] for k in ("unindexed_pages", "truncated_pages", "low_text_pages",
+             "ocr_failed_pages", "figure_only_pages", "formula_image_pages") if extraction.get(k)}
+    full = reading == "full"
+    entire = full and total == len(source) and not any(risks.get(k) for k in
+             ("unindexed_pages", "truncated_pages", "ocr_failed_pages"))
+    client.article_type = kind
+    criteria = article_profile.guidance(kind) + article_profile.FRONTIER
+    context = dict(question=question, history=history, finding=focus, review_comments=review,
+                   selected_draft=selection or "", article_type=kind, criteria=criteria,
+                   extraction_risks=risks, total_pages=total, text_pages=len(source))
+    notes, count = [], 0
+    if full:
+        refs, notes, count = _read_all(client, source, context, 110000 if client.extended else 9000)
+    else:
+        # Always use a bounded selection, including the candidate's own anchor where available.
+        limit = (12500 if client.extended else 6000) if issue or selection else (36000 if client.extended else 9000)
+        # Keep physical page numbers. Include both sections of short papers. For long papers,
+        # reserve a share for overview and a share for specific findings and prior questions.
+        requested = {int(n) for n in re.findall(r"(?:第|意见|#|comment\s*)\s*([1-9]\d{0,2})(?!\s*页)", question, re.I)}
+        related = [r for r in review if r["number"] in requested] or review
+        queries = [dict(page=focus.get("page"), comment=query, quote=focus.get("quote"))]
+        queries.extend(dict(page=r["page"], comment=r["english"] or r["comment"], quote=r["quote"])
+                       for r in related[:12])
+        if len(queries) > 1:
+            queries[0]["comment"] += " " + " ".join(r["english"][:140] for r in related[:3])
+        refs = passages(source, queries, limit*3//4, whole=False)
+        for n, q in [(focus.get("page"), focus.get("quote")), (focus.get("audit_page"), focus.get("audit_quote"))]:
+            if n in source and q:
+                text = rg._clean(source[n])
+                offset = text.find(rg._clean(q))
+                if offset >= 0:
+                    refs.insert(0, dict(page=n, text=text[max(0, offset-300):offset+len(q)+400]))
+        # A Chinese question may have no literal hits in English. Sample across the
+        # manuscript instead of silently presenting only the first page.
+        if not focus and not EXPLICIT_PAGE.search(question):
+            numbers = sorted(source)
+            size = min(16, len(numbers))
+            free = max(0, limit - sum(len(r["text"]) for r in refs))
+            for i in range(size):
+                n = numbers[round(i*(len(numbers)-1)/max(1,size-1))]
+                if not any(r["page"] == n for r in refs):
+                    refs.append(dict(page=n, text=rg._clean(source[n])[:free//size]))
+    coverage = "all extracted text read in sections" if notes else "all extracted text" if full else "excerpts"
+    payload = dict(context, task="review_dialogue", text_coverage=coverage, section_notes=notes, passages=refs,
                    instruction=RULE + " Answer the reviewer's current question in Chinese. For questions "
                    "about the paper explain the scientific reasoning directly. For review_comments, "
                    "refer to the supplied stable comment numbers using #N. Assess the validity and "
                    "importance of each relevant concern independently. Distinguish what the paper says "
                    "from the reviewer's interpretation. Do not represent other comments as evidence. Only passages "
                    "are primary evidence. History and suggested findings may be wrong. No external actions. "
-                   "Use physical page numbers. If passages do not suffice, say so explicitly and ask for "
-                   "page numbers. Return JSON answer (Chinese), citations (up to four objects with "
+                   "When section_notes are provided, all extracted text was read in earlier calls. "
+                   "Synthesize ALL sections, resolving contradictions. Notes summarize the reading but quote "
+                   "only the supplied original passages. Distinguish missing text or unreadable figures from "
+                   "a manuscript omission. Do not ask for pages already read. If coverage is partial say why. "
+                   "Use physical page numbers. Follow criteria. Return JSON answer (Chinese), citations "
+                   "(up to four objects with "
                    "page integer and quote verbatim 10-220 characters). Never invent citations. "
                    "When asked to rewrite, offer revision_zh and revision_en, each a complete concise "
                    "replacement for the focused comment or selection. Preserve qualifications, no "
@@ -202,15 +307,13 @@ def discuss(client, source, question, history, issue, selection, review=None):
                    "and leave both replacements empty. Otherwise leave them empty unless requested.")
     out = workflow._structured(client, payload, lambda r: isinstance(r.get("answer"), str)
                                and bool(r["answer"].strip()), max_tokens=1900)
-    citations = []
-    for row in (out.get("citations") if isinstance(out.get("citations"), list) else [])[:8]:
-        ref = citation(row, refs)
-        if ref and ref not in citations:
-            citations.append(ref)
+    citations = _matches(out, refs)
+    pages = sorted(source) if full else sorted({r["page"] for r in refs})
     def revision(key):
         text = out.get(key)
         return text.strip() if isinstance(text, str) and len(text) <= 1600 else ""
     return dict(answer=out["answer"][:4500], citations=citations[:4], entire=entire,
-                pages=sorted({r["page"] for r in refs}), revision_en=revision("revision_en"),
+                pages=pages, reading=reading, blocks=count, total_pages=total, risks=risks,
+                article_type=kind, article_label=article_profile.LABELS[kind], revision_en=revision("revision_en"),
                 revision_zh=revision("revision_zh"))
 

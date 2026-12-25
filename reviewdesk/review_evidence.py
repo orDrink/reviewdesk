@@ -233,11 +233,14 @@ def check_selected(items, facts):
             seen.append((item, words))
 
 
-def overview(reply, plan, recommended, source):
+def overview(reply, plan, recommended, source, genre=None):
     sections = []
     raw = reply.get("overview")
     for key, title in (("contribution","研究贡献与定位"), ("design","研究设计与证据"),
                        ("inference","结论与适用边界"), ("priorities","优先修改方向")):
+        if genre in ("review", "systematic"):
+            title = {"contribution": "选题前沿性与综合贡献", "design": "文献覆盖与可比性",
+                     "inference": "证据分歧与结论边界"}.get(key, title)
         item = raw.get(key) if isinstance(raw, dict) else None
         if not isinstance(item, dict):
             item = {}

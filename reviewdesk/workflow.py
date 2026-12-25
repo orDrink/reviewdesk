@@ -24,7 +24,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from . import review_context, review_stages, codex_cli, review_evidence, review_dual, review_priority, review_discovery, review_links, review_iteration, research_questions, formula_tool, review_trace
 from .credentials import DEEPSEEK_ENV, official_deepseek, resolve_api_key
 from . import review_design, review_facts, review_reasoning, review_grounding, review_science
-from . import literature, public_text, review_selection
+from . import literature, public_text, review_selection, article_profile
 from .storage_imports import DATE_TOKENS, MONTH_NAME, measured_date
 
 
@@ -407,6 +407,8 @@ class ChatClient:
     def complete(self, payload: dict[str, Any], *, max_tokens: int = 2500, fast=False) -> dict[str, Any]:
         token_name = "max_completion_tokens" if self.provider == "openai" else "max_tokens"
         system_prompt = SYSTEM_PROMPT
+        if payload.get("task") not in {"translate", "test"}:
+            system_prompt += article_profile.guidance(getattr(self, "article_type", None))
         if self.provider in {"codex", "deepseek"} and payload.get("task") in RESPONSE_EXAMPLES:
             example = RESPONSE_EXAMPLES[payload["task"]]
             if payload["task"] == "review_block" and payload.get("pass") == "science":
@@ -980,106 +982,105 @@ def _review_block(
                        "the comment fields. Write synopsis in the requested language, and include separate comment "
                        "and request keys in that language if it is neither Chinese nor English.",
     }
-    payload["pass"] = focus
-    payload["instruction"] += review_evidence.RULES
-    if plan:
-        payload["instruction"] += " " + review_evidence.guidance(plan.get("article_type"))
     independent = getattr(client, "independent_read", False)
-    if independent:
-        payload["instruction"] += review_dual.READ
-        if focus == "integrated":
-            payload["instruction"] += (" Limit this pass to four findings." if client.review_depth == "quick"
-                                       else " Return at most eight distinct findings in this pass.")
-    if client.extended and getattr(client, "table_checks", None):
-        payload["printed_table_checks"] = client.table_checks
-    if focus == "quantitative" or (focus == "integrated" and (independent or plan)):
-        leads = review_stages.quantitative_leads(block)
-        if leads:
-            payload["calculation_leads"] = leads
+    genre = getattr(client, "article_type", None)
+    if genre in article_profile.REVIEWS:
+        payload = {"task": "review_block", "pass": focus, "source": block, "language": language,
+                   "study": plan or {}, "article_type": genre,
+                   "instruction": article_profile.review_prompt(genre, focus) + review_links.PAIR}
+    else:
+        payload["pass"] = focus
+        payload["instruction"] += review_evidence.RULES
+        if plan:
+            payload["instruction"] += " " + review_evidence.guidance(plan.get("article_type"))
+        if independent:
+            payload["instruction"] += review_dual.READ
+            if focus == "integrated":
+                payload["instruction"] += (" Limit this pass to four findings." if client.review_depth == "quick"
+                                           else " Return at most eight distinct findings in this pass.")
+        if client.extended and getattr(client, "table_checks", None):
+            payload["printed_table_checks"] = client.table_checks
+        if focus == "quantitative" or (focus == "integrated" and (independent or plan)):
+            leads = review_stages.quantitative_leads(block)
+            if leads:
+                payload["calculation_leads"] = leads
+                payload["instruction"] += (
+                    " Investigate calculation_leads first. Substitute explicit sign conventions into the corresponding "
+                    "equation, compare order in recurrence, prose and algorithm, and check count times mean versus total. "
+                    "Use leads only to locate original sources, not as findings. Confirm same population, scales and units. "
+                    "If a definition or table conflicts with another passage, cite both and anchor to the definition."
+                )
+        payload["instruction"] += " " + review_stages.PRECISION
+        if focus in {"integrated", "quantitative", "results"}:
+            pairs = review_stages.table_pairs(block)
+            if pairs:
+                payload["table_leads"] = pairs
+                payload["instruction"] += (
+                    " Verify table_leads against original rows and prose. Identical printed values matter only if a claim "
+                    "depends on a strict difference. Distinguish exact from near ties, name the condition, and use the "
+                    "unique table row as the quote. Do not allege erroneous data copying."
+                )
+        if focus in {"integrated", "quantitative"}:
             payload["instruction"] += (
-                " Investigate calculation_leads first. Substitute explicit sign conventions into the corresponding "
-                "equation, compare order in recurrence, prose and algorithm, and check count times mean versus total. "
-                "Use leads only to locate original sources, not as findings. Confirm same population, scales and units. "
-                "If a definition or table conflicts with another passage, cite both and anchor to the definition."
+                " Before general limitations, test concrete internal consistency. When applicable, substitute the stated "
+                "input sign into an update, compare variable order in definitions versus recurrences, differentiate "
+                "the observation function and compare individual Jacobian entries, and reconcile the units of integrated "
+                "rates. Recompute totals from counts and means. Distinguish numerical discrepancies from rounding. "
+                "Use nearby prose for the anchor and explain the calculation in the comments."
             )
-    payload["instruction"] += " " + review_stages.PRECISION
-    if focus in {"integrated", "quantitative", "results"}:
-        pairs = review_stages.table_pairs(block)
-        if pairs:
-            payload["table_leads"] = pairs
-            payload["instruction"] += (
-                " Verify table_leads against original rows and prose. Identical printed values matter only if a claim "
-                "depends on a strict difference. Distinguish exact from near ties, name the condition, and use the "
-                "unique table row as the quote. Do not allege erroneous data copying."
-            )
-    if focus in {"integrated", "quantitative"}:
         payload["instruction"] += (
-            " Before general limitations, test concrete internal consistency. When applicable, substitute the stated "
-            "input sign into an update, compare variable order in definitions versus recurrences, differentiate "
-            "the observation function and compare individual Jacobian entries, and reconcile the units of integrated "
-            "rates. Recompute totals from counts and means. Distinguish numerical discrepancies from rounding. "
-            "Use nearby prose for the anchor and explain the calculation in the comments."
+            " Your assigned focus: " + review_stages.PASSES[focus] +
+            " Anchor each claim to the best exact continuous 6-15 words from one page, with PDF page number, "
+            "not a printed page label. Avoid equations for verbatim anchors. Prefer a pertinent line of prose. "
+            "Separate direct observations, calculations and inferences. Check sign conventions across equations, "
+            "state ordering, displayed ties versus strict rankings, incompatible averages and totals, dimensional "
+            "consistency and measured versus estimated scenarios when relevant. Never invent a comparison. "
+            "Ignore apparent typos caused by PDF line breaks or extraction."
         )
-    payload["instruction"] += (
-        " Your assigned focus: " + review_stages.PASSES[focus] +
-        " Anchor each claim to the best exact continuous 6-15 words from one page, with PDF page number, "
-        "not a printed page label. Avoid equations for verbatim anchors. Prefer a pertinent line of prose. "
-        "Separate direct observations, calculations and inferences. Check sign conventions across equations, "
-        "state ordering, displayed ties versus strict rankings, incompatible averages and totals, dimensional "
-        "consistency and measured versus estimated scenarios when relevant. Never invent a comparison. "
-        "Ignore apparent typos caused by PDF line breaks or extraction."
-    )
-    if focus == "integrated" and plan:
-        payload["instruction"] += (
-            " Trace the operations in the methods in order before evaluating headline outcomes. "
-            "Which particular preprocessing or intervention changes what is later compared? "
-            "Check why the authors select that representation, approximation, comparator or protocol "
-            "instead of the unmodified input or a simpler baseline. Test what the chosen metric hides, "
-            "what gets discarded and whether that can change the stated conclusion. For reported gains, "
-            "check if the two alternatives were evaluated on matched inputs and under equal constraints. "
-            "Ask a specific question about an unresolved choice before generic robustness requests. "
-            "Return at most six material, non-overlapping findings. Do not fill a quota.")
-    if focus != "integrated":
-        payload["instruction"] += " Stay within your focus and report at most five material findings."
-    if plan and focus != "quantitative":
-        payload["study"] = plan
-        payload["instruction"] += " The study overview is provisional, never use it as source evidence."
-    if plan and plan.get("article_type") == "review" and focus in ("integrated", "methods", "results"):
-        payload["instruction"] += (
-            " Your primary duty for this narrative REVIEW: devote the first findings to synthesis across sections. "
-            "Compare inclusion boundaries in the introduction to examples, classify distinct mechanisms and roles, "
-            "test transferability of the strongest generalized claims, and weigh omitted trade-offs. Anchor each "
-            "to a specific passage and cite a contrasting page. Avoid routine local missing-data complaints. "
-            "Limit local reporting or phrasing findings to one.")
-    if focus == "replication":
-        payload = {"task": "review_block", "pass": focus, "language": language, "source": block,
-                   "questions": (plan or {}).get("replication_questions", []),
-                   "instruction": review_discovery.READ}
-    if focus == "science":
-        # This read sees no previous opinion, plan, numerical leads, or prior assessments.
-        payload = {"task": "review_block", "pass": focus, "language": language,
-                   "source": block, "instruction": review_links.METHOD + review_priority.SCIENCE}
-    if (plan or {}).get("research_questions") and focus in ("integrated", "methods", "results", "replication"):
-        if focus == "replication":
-            payload["research_questions"] = plan["research_questions"]
-        payload["instruction"] += research_questions.READ
-    if focus in ("integrated", "quantitative") and getattr(client, "formula_checks", None):
-        pages = {p["page"] for p in block}
-        checks = [r for r in client.formula_checks if r["a"]["page"] in pages]
-        if checks:
-            payload["unit_checks"] = checks
+        if focus == "integrated" and plan:
             payload["instruction"] += (
-                " Local unit_checks are hypothetical substitutions, NOT evidence. Confirm same sample, "
-                "population, normalization, actual time window and voltage definition in the source. "
-                "Disregard bounds and mixed conditions. Report only a confirmed consequential discrepancy.")
-    if plan or focus == "science":
-        payload["instruction"] += review_links.PAIR
-        payload["instruction"] += (
-            " For a quote containing mathematical symbols, a line break, or complex names, also give "
-            "alternate_quote: a separate exact, adjacent, distinctive 8-14 word prose span on that same "
-            "page supporting this concern. Copy the passage verbatim without repairing the typography.")
-    if client.extended and focus in ("integrated", "methods", "science"):
-        payload["instruction"] += review_facts.DISCOVERY
+                " Trace the operations in the methods in order before evaluating headline outcomes. "
+                "Which particular preprocessing or intervention changes what is later compared? "
+                "Check why the authors select that representation, approximation, comparator or protocol "
+                "instead of the unmodified input or a simpler baseline. Test what the chosen metric hides, "
+                "what gets discarded and whether that can change the stated conclusion. For reported gains, "
+                "check if the two alternatives were evaluated on matched inputs and under equal constraints. "
+                "Ask a specific question about an unresolved choice before generic robustness requests. "
+                "Return at most six material, non-overlapping findings. Do not fill a quota.")
+        if focus != "integrated":
+            payload["instruction"] += " Stay within your focus and report at most five material findings."
+        if plan and focus != "quantitative":
+            payload["study"] = plan
+            payload["instruction"] += " The study overview is provisional, never use it as source evidence."
+        if focus == "replication":
+            payload = {"task": "review_block", "pass": focus, "language": language, "source": block,
+                       "questions": (plan or {}).get("replication_questions", []),
+                       "instruction": review_discovery.READ}
+        if focus == "science":
+            # This read sees no previous opinion, plan, numerical leads, or prior assessments.
+            payload = {"task": "review_block", "pass": focus, "language": language,
+                       "source": block, "instruction": review_links.METHOD + review_priority.SCIENCE}
+        if (plan or {}).get("research_questions") and focus in ("integrated", "methods", "results", "replication"):
+            if focus == "replication":
+                payload["research_questions"] = plan["research_questions"]
+            payload["instruction"] += research_questions.READ
+        if focus in ("integrated", "quantitative") and getattr(client, "formula_checks", None):
+            pages = {p["page"] for p in block}
+            checks = [r for r in client.formula_checks if r["a"]["page"] in pages]
+            if checks:
+                payload["unit_checks"] = checks
+                payload["instruction"] += (
+                    " Local unit_checks are hypothetical substitutions, NOT evidence. Confirm same sample, "
+                    "population, normalization, actual time window and voltage definition in the source. "
+                    "Disregard bounds and mixed conditions. Report only a confirmed consequential discrepancy.")
+        if plan or focus == "science":
+            payload["instruction"] += review_links.PAIR
+            payload["instruction"] += (
+                " For a quote containing mathematical symbols, a line break, or complex names, also give "
+                "alternate_quote: a separate exact, adjacent, distinctive 8-14 word prose span on that same "
+                "page supporting this concern. Copy the passage verbatim without repairing the typography.")
+        if client.extended and focus in ("integrated", "methods", "science"):
+            payload["instruction"] += review_facts.DISCOVERY
     image_pages = sorted({part["page"] for part in block} & client.review_images.keys())
     if image_pages:
         payload["image_pages"] = image_pages
@@ -1231,7 +1232,8 @@ def _make_review(
             condensed.append(_text(reply["synopsis"])[:550])
         synopses = condensed
     evidence = _review_evidence(issues, expanded=client.extended)
-    prioritize = bool(plan and client.extended)
+    genre = coverage.get("article_profile")
+    prioritize = bool(plan and client.extended and genre not in article_profile.REVIEWS)
     if prioritize:
         iterate = (full_text and coverage.get("review_depth") in ("standard", "deep")
                    and coverage.get("review_engine") in ("deepseek", "codex") and not coverage.get("dual_review"))
@@ -1296,7 +1298,8 @@ def _make_review(
         payload["instruction"] += review_dual.MERGE
     if plan or coverage.get("dual_review"):
         payload["study"] = plan or {}
-        payload["instruction"] += " " + review_evidence.guidance((plan or {}).get("article_type"))
+        if genre not in article_profile.REVIEWS:
+            payload["instruction"] += " " + review_evidence.guidance((plan or {}).get("article_type"))
         for entry in evidence:
             entry["verification_note"] = issues[entry["index"]].get("audit_basis", "")
         payload["instruction"] += (
@@ -1304,7 +1307,12 @@ def _make_review(
             "Do not merge distinct mathematical discrepancies simply because they are on one page. Do not "
             "count two phrasings of the same shortcoming as two issues. A non-substantive issue cannot justify rejection."
         )
-    payload["instruction"] += " " + review_stages.PRECISION
+    if genre in article_profile.REVIEWS:
+        payload["instruction"] += article_profile.guidance(genre) + article_profile.SYNTHESIS
+        if coverage.get("literature"):
+            payload["instruction"] += literature.CAUTION
+    else:
+        payload["instruction"] += " " + review_stages.PRECISION
     if prioritize:
         payload["instruction"] += review_priority.SYNTHESIS + review_discovery.FINAL
         if iterate:
@@ -1519,7 +1527,7 @@ def _make_review(
         "confidential_comments": _text(reply.get("confidential_comments"))[:3000],
         **_paired_review_text(reply, "decision_reason", language, 600),
         "recommendation": reply["recommendation"], "coverage": coverage,
-        "overview": review_evidence.overview(reply, plan, recommended, full_text or {}),
+        "overview": review_evidence.overview(reply, plan, recommended, full_text or {}, genre),
     }
     if comparison:
         review.update(_paired_review_text(reply, "revision_assessment", language, 1100))
@@ -1613,7 +1621,7 @@ def run_workflow(
     usage: review_stages.Usage | None = None,
     figure_reader=None,
     literature_search: bool = False, literature_until: str = "", literature_keywords: str = "",
-    literature_fulltext: bool = False,
+    literature_fulltext: bool = False, article_type: str = "auto",
 ) -> dict[str, Any]:
     """Run translation, review, or both. Progress callbacks may raise to cancel between requests."""
     if mode not in {"translate", "review", "full"}:
@@ -1650,6 +1658,7 @@ def run_workflow(
     if usage is not None:
         client.usage = usage
     client.review_depth = review_depth
+    client.article_type = article_profile.detect(source, article_type, (metadata or {}).get("title"))
     if literature_fulltext and (literature_fulltext is not True or not literature_search):
         raise WorkflowError("补充公开全文证据需要同时允许本次文献检索。")
     if literature_search:
@@ -1669,6 +1678,14 @@ def run_workflow(
             plan = review_stages.outline(client, _outline_structured, previews, preview_roles, large_context)
             if getattr(client, "outline_shortened", False):
                 extraction["outline_shortened"] = True
+            if article_type == "auto" and plan.get("article_type") == "review" and client.article_type == "research":
+                client.article_type = "review"
+            if client.article_type in article_profile.REVIEWS:
+                plan["article_type"] = "review"
+                plan.pop("replication_questions", None)
+                plan.pop("research_questions", None)
+            elif plan.get("article_type") == "review":
+                plan["article_type"] = "other"
             extraction["study_map"] = plan
         if image_renderer:
             if progress:
@@ -1702,7 +1719,14 @@ def run_workflow(
         cli.review_depth, cli.table_checks, cli.usage = review_depth, client.table_checks, client.usage
         readers = {"deepseek": ds, "codex": cli}
         phases = review_dual.phases(review_depth)
-    science = bool(plan and client.extended)
+    is_review = client.article_type in article_profile.REVIEWS
+    if is_review:
+        if dual:
+            cli.article_type = client.article_type
+            phases = [(who, "results" if focus == "quantitative" else focus) for who, focus in phases]
+        else:
+            phases = ("integrated", "results") if review_depth == "deep" else ("integrated",)
+    science = bool(plan and client.extended and not is_review)
     # A single manuscript-wide replication read, in parallel with the other solo passes.
     # Dual readers already give independent perspectives, keep their submissions isolated.
     replication = science and not dual and large_context
@@ -1720,7 +1744,7 @@ def run_workflow(
                   + bool(review_blocks) + int(bool(plan) or dual))
     if science:
         work_count -= (len(review_blocks) - 1) * (1 + int(replication))
-        work_count += int(literature_search) + int(design)
+    work_count += int(literature_search) + int(design)
 
     def check_progress(message: str) -> None:
         nonlocal stage
@@ -1763,6 +1787,8 @@ def run_workflow(
         if replication:
             client.formula_checks = coverage["formula_checks"] = formula_tool.scan(review_source)
         coverage["review_depth"] = review_depth
+        coverage["article_profile"] = client.article_type
+        coverage["article_label"] = article_profile.LABELS[client.article_type]
         coverage["review_passes"] = [f"{who}/{focus}" for who, focus in phases] if dual else list(phases)
         if dual:
             coverage["dual_review"] = {"strategy": "independent_then_cross"}
@@ -1779,7 +1805,7 @@ def run_workflow(
                                       "ocr_failed_pages", "ocr_unavailable"))
         normalized_pages = {page: _normalize_quote(text) for page, text in review_source.items()}
         synopses, issues = [], []
-        if science:
+        if science or literature_search:
             science_source = review_priority.sampling(review_source, roles, min(budget, 65000))
             coverage["science_pages"] = sorted({part["page"] for part in science_source})
             coverage["science_sampled"] = sum(len(p["text"]) for p in science_source) < sum(map(len, review_source.values()))
@@ -1874,11 +1900,12 @@ def run_workflow(
             if index == 1 and design:
                 active = [*active[:-1], "design", active[-1]]
                 coverage["review_passes"].insert(-1, "design")
-            lookup = index == 1 and science and literature_search
+            lookup = index == 1 and literature_search
             if lookup:
                 active = ["literature", *active]
                 coverage["review_passes"].append("literature")
             check_progress("检索公开文献，对照创新性、方法与结论" if lookup else
+                           f"核查综述范围、证据分歧与综合贡献（{index}/{len(review_blocks)}）" if is_review else
                            "核查研究贡献、关键对照与实际复现条件" if science and index == 1 else
                            f"DeepSeek 与 Codex CLI 独立审读（{index}/{len(review_blocks)}）" if dual else
                            f"核查研究设计、数学与结果（{index}/{len(review_blocks)}）" if len(phases) > 1 else
@@ -1934,7 +1961,7 @@ def run_workflow(
                 completed += 1
             elif plan:
                 evidence = _review_evidence(issues, expanded=client.extended)
-                if large_context and evidence:
+                if large_context and evidence and not is_review:
                     packet = review_facts.packet(evidence, issues, review_source, client.review_images)
                     if packet["cases"]:
                         check_progress("核对科研假设、实验条件和图表证据")
@@ -1956,7 +1983,7 @@ def run_workflow(
                         if not coverage["fact_review"]["items"]:
                             check_progress("实验条件复核未完成，继续逐条检查原文")
                 if large_context and evidence and review_depth in ("standard", "deep"):
-                    check_progress("检索全文中的同组证据、反例与计算分母")
+                    check_progress("核对综述中的跨节证据和反例" if is_review else "检索全文中的同组证据、反例与计算分母")
                     review_grounding.prepare(review_source, issues, evidence, coverage)
                 review_stages.audit(client, _audit_structured, issues, evidence, review_source, roles, replies, plan,
                                     coverage, review_depth, check_progress, supplementary, large_context)
@@ -1980,7 +2007,7 @@ def run_workflow(
             if dual:
                 review_dual.finish(issues, coverage)
             review_links.attach(review_source, issues, coverage, display=True)
-            if "formula_checks" not in coverage:
+            if not is_review and "formula_checks" not in coverage:
                 review_iteration.add_physical_checks(review_source, coverage)
         except WorkflowError as exc:
             phase = next(iter(getattr(exc, "__notes__", [])), stage)

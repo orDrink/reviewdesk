@@ -4,15 +4,23 @@
 
 **ReviewDesk 是一个本地运行的个人论文审稿工作区。** 适合需要同时跟进多份期刊邀请、频繁核对 PDF 原文、并整理可提交意见的审稿人。它把通知、原稿、截止日期、译文、批注和审稿意见放在同一条稿件记录里。
 
-[下载 Windows x64 桌面版 v0.19.0](https://github.com/orDrink/reviewdesk/releases/download/v0.19.0/ReviewDesk-Setup.exe) · [对应源码](https://github.com/orDrink/reviewdesk/releases/download/v0.19.0/ReviewDesk-v0.19.0-source.zip) · [发行说明](https://github.com/orDrink/reviewdesk/releases/tag/v0.19.0) · [图文使用教程](docs/USER-GUIDE.md) · [AGPLv3 许可证](LICENSE)
+[下载 Windows x64 桌面版 v0.20.0](https://github.com/orDrink/reviewdesk/releases/download/v0.20.0/ReviewDesk-Setup.exe) · [对应源码](https://github.com/orDrink/reviewdesk/releases/download/v0.20.0/ReviewDesk-v0.20.0-source.zip) · [发行说明](https://github.com/orDrink/reviewdesk/releases/tag/v0.20.0) · [图文使用教程](docs/USER-GUIDE.md) · [AGPLv3 许可证](LICENSE)
 
 ![ReviewDesk 工作台。左侧为稿件统计和待审列表，右侧为蓝晒插图及截止日历，画面使用合成示例](docs/images/01-overview.webp)
 
-## v0.19.0 · 和论文对话
+## v0.20.0 · 全文对话与综述审稿
 
-在稿件页点击 **论文对话**。右侧窗口可以和 PDF 同时使用，切换到审稿意见后可选多条 AI 意见一起核对。可问“意见 #1 是否已在后文回答？”或“哪一条最影响主要结论？”，再点击回答中的引文查看原页。支持当前配置的模型和 Codex CLI。[图文教程](docs/USER-GUIDE.md#论文对话)
+打开稿件，点击 **论文对话**。阅读论文、核对多条候选意见或改写草稿选段时，都可以追问依据。点击匹配到的引文可跳回 PDF 原页。[查看分步图解](docs/USER-GUIDE.md#综述与前沿性)
 
-标准和深度审稿增加后文核查。单条意见和草稿选段可在确认后改写。运行报告仅导出预定义的问题分类和统计信息，需自行确认后分享。
+| 你的目标 | 在哪里选择 | 结果 |
+| --- | --- | --- |
+| 了解一篇长稿的整体贡献 | 论文对话 → 全文通读（默认） | 读取当前文件全部可提取文字。长稿按同一问题逐段阅读，再综合证据和反例。回答下方显示覆盖页数和分段情况。 |
+| 核对某一页的表述 | 论文对话 → 快速检索 | 仅发送相关片段，适合查找局部细节。 |
+| 评审综述的前沿性 | 运行 AI 审稿 → 稿件类型 | 自动识别或指定原创研究、叙述性综述、系统综述 / Meta。综述重点比较既有工作、文献覆盖、证据分歧与适用范围。 |
+
+全文通读每轮可能调用模型多次，涉及远程服务时应先确认期刊允许发送相应内容。扫描页、图片和公式仍需核对原件。对话本身不联网查新。升级不会重跑旧任务或覆盖已保存的意见。
+
+[Windows 安装与校验](docs/WINDOWS-DESKTOP.md) · [备份与自动更新](docs/USER-GUIDE.md#7-备份迁移和升级) · [下载 SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.20.0/ReviewDesk-Setup.sha256)
 
 ## Codex CLI 翻译和审稿中断排查
 
@@ -88,7 +96,7 @@
 
 ## 安装 Windows 桌面版
 
-1. 在 Windows 10 或 11 的 x64 系统上下载并运行安装程序。安装范围为当前 Windows 帐户。从 v0.1.2 或更早版本升级时，请先关闭 ReviewDesk，再手动运行 v0.19.0 安装程序。 [ReviewDesk-Setup.exe](https://github.com/orDrink/reviewdesk/releases/download/v0.19.0/ReviewDesk-Setup.exe) · [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.19.0/ReviewDesk-Setup.sha256)
+1. 在 Windows 10 或 11 的 x64 系统上下载并运行安装程序。安装范围为当前 Windows 帐户。从 v0.1.2 或更早版本升级时，请先关闭 ReviewDesk，再手动运行 v0.20.0 安装程序。 [ReviewDesk-Setup.exe](https://github.com/orDrink/reviewdesk/releases/download/v0.20.0/ReviewDesk-Setup.exe) · [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.20.0/ReviewDesk-Setup.sha256)
 2. 从开始菜单打开 **ReviewDesk**。首次启动可选择已有稿件库的 `data` 文件夹，或使用桌面版的默认稿件库。
 3. Windows 安装版 v0.1.3 起，默认在启动时从 GitHub 检查新版本并自动下载更新包。可在「模型与设置 → 软件更新」调整这两项设置。下载完成后点「退出并安装」并确认，再按 Windows 安装向导操作。升级后可继续使用原有稿件库。 [最新发布](https://github.com/orDrink/reviewdesk/releases/latest) · [安装、校验与备份说明](docs/WINDOWS-DESKTOP.md)
 
@@ -97,7 +105,7 @@
 <details>
 <summary>从源码启动浏览器版</summary>
 
-在 Windows 安装 Python 3.11，解压源码 ZIP 后双击 `start.cmd`。首次启动会安装依赖，完成后浏览器打开 `http://127.0.0.1:8765/`。保持启动窗口打开，关闭时可按 `Ctrl+C`。 [v0.19.0 源码 ZIP](https://github.com/orDrink/reviewdesk/releases/download/v0.19.0/ReviewDesk-v0.19.0-source.zip)
+在 Windows 安装 Python 3.11，解压源码 ZIP 后双击 `start.cmd`。首次启动会安装依赖，完成后浏览器打开 `http://127.0.0.1:8765/`。保持启动窗口打开，关闭时可按 `Ctrl+C`。 [v0.20.0 源码 ZIP](https://github.com/orDrink/reviewdesk/releases/download/v0.20.0/ReviewDesk-v0.20.0-source.zip)
 
 如需更换端口或存放位置，可以在 PowerShell 中执行以下命令。
 
@@ -113,9 +121,9 @@
 
 ReviewDesk 软件以 GNU Affero 通用公共许可证第 3 版发布。稿件、审稿记录和凭据由使用者在本机管理。 [许可证全文](LICENSE)
 
-v0.19.0 Windows 安装包使用 PyMuPDF 1.28.2 和 MuPDF 1.28.2。项目源码及构建脚本见本版源码包，两项 PDF 组件使用原先发布的同版本源码归档。
+v0.20.0 Windows 安装包使用 PyMuPDF 1.28.2 和 MuPDF 1.28.2。项目源码及构建脚本见本版源码包，两项 PDF 组件使用原先发布的同版本源码归档。
 
-- [ReviewDesk v0.19.0 源码及构建脚本](https://github.com/orDrink/reviewdesk/releases/download/v0.19.0/ReviewDesk-v0.19.0-source.zip)
+- [ReviewDesk v0.20.0 源码及构建脚本](https://github.com/orDrink/reviewdesk/releases/download/v0.20.0/ReviewDesk-v0.20.0-source.zip)
 - [PyMuPDF 1.28.2 源码](https://github.com/orDrink/reviewdesk/releases/download/v0.1.0/pymupdf-1.28.2.tar.gz)
 - [MuPDF 1.28.2 源码](https://github.com/orDrink/reviewdesk/releases/download/v0.1.0/mupdf-1.28.2-source.tar.gz)
 

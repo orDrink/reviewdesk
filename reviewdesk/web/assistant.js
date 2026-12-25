@@ -45,7 +45,7 @@ async function askReview(control) {
     <div class="actions"><select name="engine" aria-label="本次对话模型"><option value="configured">${html(config.model)} · 设置中的模型</option>${config.provider==="codex" ? "" : '<option value="codex">Codex CLI</option>'}</select>
     <button type="submit" class="button primary">发送</button><span role="status" class="hint chat-state"></span></div>
     <label class="check spaced"><input type="checkbox" name="permission" required><span id="chat-consent"></span></label>
-    <p class="hint">只检索当前文件的可提取文字。可指定页码。关闭窗口后清空本次对话，模型服务仍按其自身规则处理数据。</p>
+    <p class="hint">每轮通读当前文件可提取的文字。可指定页码。关闭窗口后清空本次对话，模型服务仍按其自身规则处理数据。</p>
     <p role="alert" class="notice error" data-form-error hidden></p>
   </form>`);
   const form = dialog.querySelector("#review-chat"), els = form.elements;
@@ -59,7 +59,7 @@ async function askReview(control) {
   const remote = () => els.engine.value === "codex" || config.is_remote;
   const consent = () => {
     els.permission.checked = false;
-    form.querySelector("#chat-consent").textContent = "已确认期刊允许使用此模型，同意本次会话将问题、最近三轮对话、当前意见或选段及检索到的正文片段交给" +
+    form.querySelector("#chat-consent").textContent = "已确认期刊允许使用此模型，同意本次会话将问题、最近三轮对话、当前意见或选段及论文全部可提取文字（长稿分多次调用）交给" +
       (remote() ? "远程服务 " : "本机模型 ") + (els.engine.value==="codex" ? "Codex CLI" : config.model+" ("+config.base_url+")")+"。";
   };
   consent();
@@ -114,14 +114,14 @@ async function askReview(control) {
     status.textContent="正在对照原文…";
     try {
       const result=await api(fileAPI(file.id)+"/discuss",{method:"POST",body:{
-        engine,question,selection,history:history.slice(-6),artifact_id:issue?artifact.id:"",key:issue?.key||"",
+        engine,question,selection,reading:"full",history:history.slice(-6),artifact_id:issue?artifact.id:"",key:issue?.key||"",
         target:engine==="codex"?config.codex_target:config.selection_target,allow_ai:els.permission.checked,allow_remote:remote() && els.permission.checked}});
       if (!valid()) return;
       history.push({role:"user",text:question},{role:"assistant",text:[result.answer,result.revision_zh,result.revision_en].filter(Boolean).join("\n").slice(0,4500)});
       const turn=document.createElement("section");
       turn.innerHTML=`<strong>你</strong><p>${html(question)}</p><strong>审稿助手</strong><p>${html(result.answer)}</p>
         ${result.citations.map(c=>`<blockquote>第 ${Number(c.page)} 页　${html(c.quote)}</blockquote>`).join("") || '<p class="review-warning">未匹配到原文引句，回答需人工核实。</p>'}
-        <small class="muted">本轮检索片段来自第 ${result.pages.map(Number).join("、") || "—"} 页</small>`;
+        <small class="muted">${html(result.article_label)} · 通读 ${result.pages.length}/${Number(result.total_pages)} 页文字 · ${Number(result.blocks)} 段${result.entire?"":" · 部分文字缺失或截断"}</small>`;
       log.append(turn); log.scrollTop=log.scrollHeight;
       els.question.value=""; revision(result);
       log.scrollIntoView({block:"nearest"});

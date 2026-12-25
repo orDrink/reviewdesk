@@ -51,6 +51,7 @@ WORKSPACE_SWITCH_ROUTES = {"/api/workspace/location", "/api/workspace/import", "
 
 
 class JobRequest(BaseModel):
+    article_type: Literal["auto", "research", "review", "systematic"] = "auto"
     file_id: str = Field(min_length=1, max_length=100)
     mode: Literal["review", "translate", "full"]
     language: str = Field(default="简体中文", pattern=LANGUAGES.pattern, max_length=40)
@@ -125,6 +126,8 @@ class DialogueMessage(BaseModel):
 
 
 class DialogueRequest(BaseModel):
+    article_type: Literal["auto", "research", "review", "systematic"] = "auto"
+    reading: Literal["full", "focused"] = "full"
     question: str = Field(min_length=1, max_length=1800)
     history: list[DialogueMessage] = Field(default_factory=list, max_length=6)
     artifact_id: str = Field(default="", max_length=100)
@@ -463,7 +466,7 @@ class Desk:
                                                literature_until=form.literature_until,
                                                literature_keywords=form.literature_keywords,
                                                language=form.language, review_language=form.review_language,
-                                               review_depth=form.review_depth,
+                                               review_depth=form.review_depth, article_type=form.article_type,
                                                template=form.template, allow_remote=form.allow_remote,
                                                progress=(lambda value, message: progress(0.15 + 0.8 * value, message)) if translating else progress,
                                                check_cancelled=check_cancelled, extraction=extraction, **context)
@@ -973,13 +976,14 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
                                    quote=(row.get("quote") or "")[:180],
                                    recommended=bool(row.get("recommended")), decision=row.get("decision")))
         issue = finding(form.artifact_id, form.key, file_id) if form.key else None
-        pages, _ = desk.review_source(file, lambda: None)
+        pages, extraction = desk.review_source(file, lambda: None)
         source = {p["page"]: p["text"] for p in pages if p["text"].strip()}
         if not source:
             raise ValueError("该文件没有可供复核的文字，请先检查 OCR 结果。")
         client = workflow.ChatClient(settings, form.allow_remote)
         return review_followup.discuss(client, source, form.question, [m.model_dump() for m in form.history],
-                                       issue, form.selection, review)
+                                       issue, form.selection, review, reading=form.reading,
+                                       article_type=form.article_type, extraction=extraction, total_pages=file["page_count"])
 
     @app.post("/api/artifacts/{artifact_id}/revise-candidate")
     def revise_candidate(artifact_id: str, form: CandidateRevision):

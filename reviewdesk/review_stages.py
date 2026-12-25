@@ -145,7 +145,8 @@ def _numbers(raw, allowed, limit=12):
 
 
 def outline(client, call, source, roles, large):
-    from . import research_questions
+    from . import research_questions, article_profile
+    guide = article_profile.guidance(getattr(client, "article_type", None))
     solo = large and getattr(client, "extended", False) and not getattr(client, "hybrid", False)
     # A compact index for long submissions, not a substitute for reviewing every block.
     limit = 38000 if large else 5200
@@ -168,7 +169,8 @@ def outline(client, call, source, roles, large):
         "measured results. Do not review or infer missing information yet. Provide priority_pages, a ranked array "
         "of up to 12 integer PDF page numbers to visually check consequential equations, method and result tables "
         "and key figures. Prefer actual content over references to figures. Never invent numbers."
-        + (review_discovery.PLAN if large else "") + (research_questions.PLAN if solo else ""),
+        + (guide + " Map scope, coverage and synthesis in design. Identify comparative tables and taxonomies."
+           if guide else (review_discovery.PLAN if large else "") + (research_questions.PLAN if solo else "")),
     }, lambda d: bool(_str(d.get("objective")) and _str(d.get("main_claim"))),
         max_tokens=2250 if solo else 1550 if large else 1100)
     questions = result.get("replication_questions")
@@ -205,6 +207,8 @@ def audit(client, call, issues, evidence, source, roles, replies, plan, coverage
     if not evidence:
         return
     checked_pages, response_pages = set(), set()
+    from . import article_profile
+    guide = article_profile.guidance(getattr(client, "article_type", None))
     size = 9 if large else 4
     # Predictable output sizes. Avoid putting twelve long bilingual corrections
     # in the first request and leaving only one or two checks in the second.
@@ -251,9 +255,13 @@ def audit(client, call, issues, evidence, source, roles, replies, plan, coverage
             "(exact continuous source words, 10-120 characters, required to refute). "
             "For narrow, supply corrected comment_en and comment_zh retaining the original concern but removing unsupported "
             "clauses. A narrower, supported concern is preferable to an exaggerated claim. Do not invent new issues. "
-            + PRECISION + (review_discovery.AUDIT if large else ""),
+            + (guide + " Withhold requests for new lab work and unsupported claims of missing literature."
+               if guide else PRECISION + (review_discovery.AUDIT if large else "")),
         }
-        if large:
+        if guide and any(item.get("public_comparison") for item in refs):
+            from . import literature
+            payload["instruction"] += literature.CAUTION
+        if large and not guide:
             payload["instruction"] += review_links.CHECK
             if any(issues[i].get("design_check") for i in ids):
                 payload["instruction"] += review_design.CHECK

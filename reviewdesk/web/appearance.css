@@ -199,6 +199,11 @@ body { --chat-width: clamp(375px, 30vw, 530px); }
 .pc-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .pc-file { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; font-size:13px; margin-bottom:10px; }
 .pc-source, .pc-compose { padding:13px 17px; }
+.pc-options { display:grid; grid-template-columns: 2fr 3fr; gap:8px; margin-bottom:9px; }
+#pc-form .pc-options select { width:100%; max-width:100%; min-width:0; padding:6px 9px; font-size:13px; }
+#pc-form .pc-compose .pc-row select { min-width:0; max-width:55%; }
+.pc-warning { display:block; font-size:13px; color:var(--muted); }
+.pc-warning:empty { display:none; }
 .pc-tabs { display:flex; padding:3px; border-radius:9px; background:var(--theme-tint); }
 .pc-tabs button { flex:1; padding:7px; background:transparent; color:inherit; border:0; border-radius:7px; }
 .pc-tabs button[aria-pressed=true] { color:var(--prussian); background:var(--paper-white); font-weight:650; box-shadow:0 1px 4px #163c7517; }

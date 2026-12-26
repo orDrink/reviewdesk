@@ -27,11 +27,12 @@ from starlette.background import BackgroundTask
 
 from . import __version__, diagnostics, exports, local_ocr, pdf_reading, reports, review_followup, revision_review, translation, workflow
 from .backup import BackupError
+from .external_review import register_routes as register_external_review
 from .inbox import InboxChanged, PdfInbox
 from .mail_source import extract_review_links
 from .mail_subscription import MailSubscription
 from .ocr_install import OCRManager
-from .state import WorkflowState
+from .state import ReportChanged, WorkflowState
 from .storage import MAX_PDF_RENDER_WIDTH, FinalReviewChanged, Storage
 from .revisions import ROLES
 from .storage_imports import UploadInput, pasted_notification
@@ -48,6 +49,15 @@ MAX_UPLOAD = 150 * 1024 ** 2
 HOSTS = {"127.0.0.1", "localhost", "::1"}
 LANGUAGES = re.compile(r"^[\w .()（）\-]{1,40}$")
 WORKSPACE_SWITCH_ROUTES = {"/api/workspace/location", "/api/workspace/import", "/api/workspace/cancel"}
+
+
+class ReadingPage(BaseModel):
+    page: StrictInt = Field(ge=1)
+
+
+class FindText(BaseModel):
+    query: str = Field(min_length=1, max_length=160)
+    page: StrictInt | None = Field(default=None, ge=1)
 
 
 class JobRequest(BaseModel):
@@ -81,6 +91,15 @@ class ReportRequest(BaseModel):
 
 class ReportEdit(BaseModel):
     markdown: str = Field(min_length=1, max_length=1_000_000)
+    expected_markdown: str | None = Field(default=None, max_length=1_000_000)
+    as_copy: StrictBool = False
+    recovery_session: str = Field(default="", pattern=r"^[0-9a-f]{32}$")
+    recovery_token: str = Field(default="", pattern=r"^[0-9a-f]{32}$")
+
+
+class RecoveryEdit(BaseModel):
+    session_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    markdown: str | None = Field(max_length=1_000_000)
 
 
 class CompleteReviewRequest(BaseModel):
@@ -647,6 +666,7 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
                   docs_url=None, redoc_url=None, openapi_url=None)
     app.state.desk = desk
     app.state.workspace = workspace
+    register_external_review(app, desk)
 
     @app.middleware("http")
     async def local_access(request: Request, call_next):
@@ -699,6 +719,7 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
     async def static_workspace(_request, error):
         return JSONResponse({"detail": str(error)}, 403)
 
+    @app.exception_handler(ReportChanged)
     @app.exception_handler(FinalReviewChanged)
     async def stale_review(_request, error):
         return JSONResponse({"detail": str(error)}, 409)
@@ -800,7 +821,20 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
 
     @app.get("/api/manuscripts")
     def manuscripts(q: str = Query(default="", max_length=500), status: str = Query(default="", max_length=30)):
-        return desk.library.list_manuscripts(q, status)
+        rows = desk.library.list_manuscripts(q, status)
+        if rows:
+            # One aggregate query, without fetching the reports or their prompts.
+            with desk.state.connect() as db:
+                activity = {r["manuscript_id"]: r for r in db.execute("""
+                    SELECT a.manuscript_id, MAX(a.updated_at) AS latest, COUNT(r.token) AS copies
+                    FROM artifacts a LEFT JOIN review_recovery r ON r.artifact_id = a.id
+                    WHERE a.kind IN ('review', 'report') GROUP BY a.manuscript_id
+                """)}
+            for row in rows:
+                summary = activity.get(row["id"])
+                row["review_updated_at"] = summary["latest"] if summary else None
+                row["recovery_count"] = summary["copies"] if summary else 0
+        return rows
 
     @app.get("/api/inbox/settings")
     def inbox_settings():
@@ -904,6 +938,20 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
         file = desk.library.get_file(file_id)
         return FileResponse(desk.library.file_path(file), media_type="application/octet-stream",
                             headers={"Content-Disposition": exports.content_disposition(file["name"])})
+
+    @app.put("/api/files/{file_id}/reading-page", status_code=204)
+    def save_page(file_id: str, form: ReadingPage):
+        desk.library.save_reading_page(file_id, form.page)
+        return Response(status_code=204)
+
+    @app.post("/api/files/{file_id}/find")
+    def find_text(file_id: str, form: FindText):
+        query = " ".join(form.query.split())
+        if not query or "\x00" in query:
+            raise ValueError("请输入要查找的文字。")
+        if form.page is not None:
+            return {"rects": desk.pdf_call(desk.library.search_boxes, file_id, form.page, query)}
+        return desk.library.search_pdf(file_id, query)
 
     @app.get("/api/files/{file_id}/page-layout")
     def page_layout(file_id: str, start: int = Query(default=1, ge=1), limit: int = Query(default=100, ge=1, le=256)):
@@ -1087,7 +1135,7 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
     @app.get("/api/artifacts/{artifact_id}/candidates")
     def report_candidates(artifact_id: str, reader: bool = False):
         artifact, manuscript, view = desk.review_context(artifact_id)
-        if reader and artifact["file_id"]:
+        if reader and artifact["file_id"] and not artifact["data"].get("external_review"):
             file = desk.library.get_file(artifact["file_id"])
             if file["kind"] == "pdf" and file["manuscript_id"] == manuscript["id"]:
                 # Historical versions only stored coordinates for recommended annotations.
@@ -1148,9 +1196,25 @@ def create_app(data_dir: Path | str | None = None, *, inbox_dir: Path | None = N
         artifact = desk.state.update_review_fields(artifact_id, updates)
         return reports.candidate_review(artifact, record)
 
+    @app.post("/api/review-handoff")
+    def review_handoff(form: ReportEdit):
+        return exports.review_handoff(form.markdown)
+
     @app.patch("/api/artifacts/{artifact_id}")
     def edit_report(artifact_id: str, form: ReportEdit):
-        return desk.state.update_report(artifact_id, form.markdown)
+        return desk.state.update_report(artifact_id, **form.model_dump())
+
+    @app.put("/api/artifacts/{artifact_id}/recovery")
+    def save_recovery(artifact_id: str, form: RecoveryEdit):
+        return desk.state.save_recovery(artifact_id, form.session_id, form.markdown)
+
+    @app.get("/api/artifacts/{artifact_id}/recovery/{token}")
+    def get_recovery(artifact_id: str, token: str):
+        return desk.state.recovery(artifact_id, token)
+
+    @app.delete("/api/artifacts/{artifact_id}/recovery/{token}", status_code=204)
+    def discard_recovery(artifact_id: str, token: str):
+        desk.state.discard_recovery(artifact_id, token)
 
     @app.get("/api/artifacts/{artifact_id}/download")
     def download_artifact(artifact_id: str, format: Literal["md", "pdf", "docx"] = "md", include_editor: bool = False):

@@ -16,6 +16,10 @@ def new_id() -> str:
     return uuid4().hex
 
 
+class ReportChanged(ValueError):
+    """The saved text or a recovery copy changed while the editor was open."""
+
+
 class WorkflowState:
     def __init__(self, data_dir: Path):
         data_dir.mkdir(parents=True, exist_ok=True)
@@ -47,6 +51,11 @@ class WorkflowState:
                 );
                 CREATE INDEX IF NOT EXISTS artifacts_by_manuscript
                     ON artifacts(manuscript_id, created_at);
+                CREATE TABLE IF NOT EXISTS review_recovery (
+                    artifact_id TEXT NOT NULL, session_id TEXT NOT NULL,
+                    token TEXT UNIQUE NOT NULL, updated_at TEXT NOT NULL, markdown TEXT NOT NULL,
+                    PRIMARY KEY (artifact_id, session_id)
+                );
             """)
 
     @contextmanager
@@ -151,7 +160,14 @@ class WorkflowState:
             rows = db.execute("""SELECT id, manuscript_id, file_id, job_id, kind, model, language,
                 created_at, updated_at FROM artifacts WHERE manuscript_id = ?
                 ORDER BY created_at DESC, rowid DESC""", (manuscript_id,)).fetchall()
-        return [dict(row) for row in rows]
+            copies = db.execute("""SELECT r.artifact_id, r.session_id, r.token, r.updated_at,
+                    length(r.markdown) AS chars FROM review_recovery r
+                JOIN artifacts a ON a.id = r.artifact_id WHERE a.manuscript_id = ?
+                ORDER BY r.updated_at DESC, r.rowid DESC""", (manuscript_id,)).fetchall()
+        versions = {row["id"]: dict(row) for row in rows}
+        for copy in copies:
+            versions[copy["artifact_id"]].setdefault("recoveries", []).append(dict(copy))
+        return list(versions.values())
 
     def artifact(self, artifact_id: str) -> dict:
         with self.connect() as db:
@@ -179,5 +195,80 @@ class WorkflowState:
                        (json.dumps(data, ensure_ascii=False), now(), artifact_id))
         return self.artifact(artifact_id)
 
-    def update_report(self, artifact_id: str, markdown: str) -> dict:
-        return self.update_review_fields(artifact_id, {"markdown": markdown, "edited": True})
+    @staticmethod
+    def _review_row(db, artifact_id, *, kind_only=False):
+        columns = "kind" if kind_only else "*"
+        row = db.execute(f"SELECT {columns} FROM artifacts WHERE id = ?", (artifact_id,)).fetchone()
+        if row is None:
+            raise KeyError("找不到审稿意见。")
+        if row["kind"] not in {"review", "report"}:
+            raise ValueError("只能编辑审稿意见草稿。")
+        return row
+
+    def save_recovery(self, artifact_id: str, session_id: str, markdown: str | None) -> dict:
+        """Keep at most one checkpoint per window and version, outside exportable artifacts."""
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            # The editor sends null on undo. Don't parse the entire AI report on each pause.
+            self._review_row(db, artifact_id, kind_only=True)
+            if markdown is None:
+                db.execute("DELETE FROM review_recovery WHERE artifact_id = ? AND session_id = ?",
+                           (artifact_id, session_id))
+                return {"token": ""}
+            token, stamp = new_id(), now()
+            db.execute("""INSERT INTO review_recovery (artifact_id, session_id, token, updated_at, markdown)
+                          VALUES (?, ?, ?, ?, ?) ON CONFLICT(artifact_id, session_id)
+                          DO UPDATE SET token = excluded.token, updated_at = excluded.updated_at,
+                                        markdown = excluded.markdown""", (artifact_id, session_id, token, stamp, markdown))
+            return {"token": token, "updated_at": stamp}
+
+    def recovery(self, artifact_id: str, token: str) -> dict:
+        with self.connect() as db:
+            row = db.execute("""SELECT r.markdown, a.data FROM review_recovery r
+                                JOIN artifacts a ON r.artifact_id = a.id
+                                WHERE r.artifact_id = ? AND r.token = ? AND a.kind IN ('review','report')""",
+                             (artifact_id, token)).fetchone()
+        if row is None:
+            raise ReportChanged("这份暂存已更新或已清除，请重新打开暂存列表。")
+        return {"markdown": row["markdown"], "saved_markdown": json.loads(row["data"]).get("markdown", "")}
+
+    @staticmethod
+    def _discard_recovery(db, artifact_id, token, text=None):
+        deleted = db.execute("""DELETE FROM review_recovery WHERE artifact_id = ? AND token = ?
+                                AND (? IS NULL OR markdown = ?)""", (artifact_id, token, text, text))
+        if not deleted.rowcount:
+            raise ReportChanged("这份暂存已更新或已清除，请重新打开暂存列表。")
+
+    def discard_recovery(self, artifact_id: str, token: str):
+        with self.connect() as db:
+            self._discard_recovery(db, artifact_id, token)
+
+    def update_report(self, artifact_id: str, markdown: str, *, expected_markdown: str | None = None,
+                      as_copy: bool = False, recovery_session: str = "", recovery_token: str = "") -> dict:
+        if not markdown.strip():
+            raise ValueError("请填写审稿意见。")
+        # Compare only the text. A vote can change updated_at, and two saves may share a second.
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = self._review_row(db, artifact_id)
+            data = json.loads(row["data"])
+            if not as_copy and expected_markdown is not None and data.get("markdown", "") not in (expected_markdown, markdown):
+                raise ReportChanged("其他窗口已保存新的正文，本次未覆盖。请将当前修订另存为新版本。")
+            if recovery_token:
+                if not as_copy or recovery_session:
+                    raise ValueError("暂存副本只能恢复为新版本。")
+                self._discard_recovery(db, artifact_id, recovery_token, markdown)
+            if recovery_session:
+                db.execute("DELETE FROM review_recovery WHERE artifact_id = ? AND session_id = ?",
+                           (artifact_id, recovery_session))
+            data.update(markdown=markdown, edited=True)
+            if as_copy:
+                data["copied_from_id"] = artifact_id
+                artifact_id = self._insert_artifact(db, row["manuscript_id"], row["file_id"], None,
+                                                    "review", row["model"], row["language"], data)
+            else:
+                db.execute("UPDATE artifacts SET data = ?, updated_at = ? WHERE id = ?",
+                           (json.dumps(data, ensure_ascii=False), now(), artifact_id))
+            saved = dict(self._review_row(db, artifact_id))
+            saved["data"] = data
+            return saved

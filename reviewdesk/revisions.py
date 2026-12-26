@@ -78,6 +78,9 @@ def import_identity(items, manual=None, suggested=None):
     }
     return {
         "revised": any(item.revision and item.page_count for item in primary),
+        "main_hashes": {item.sha256 for item in primary if item.body},
+        "notice_hashes": {item.sha256 for item in items if item.kind == "invitation" and item.body},
+        "has_items": bool(items),
         "stems": stems,
         "reference": next(iter(references)) if len(references) == 1 else "",
         "journal": next((key for fields in sources if (key := _key(fields.get("journal", "")))), ""),
@@ -85,19 +88,28 @@ def import_identity(items, manual=None, suggested=None):
     }
 
 
-def matches_record(identity, record, stored):
-    if not identity["revised"] or identity["conflict"]:
-        return False
+def match_reason(identity, record, stored):
+    """Offer a record for explicit confirmation. Attachments alone never identify a paper."""
+    if identity["conflict"] or not identity["has_items"]:
+        return ""
     current = reference_key(record["manuscript_number"])
     if conflicting_reference(identity, record):
-        return False
+        return ""
     journal = _key(record["journal"])
     if journal and identity["journal"] and journal != identity["journal"]:
-        return False
-    if current and (current == identity["reference"] or current in identity["stems"]):
-        return True
+        return ""
+    if any(file["role"] == "main" and file["sha256"] in identity["main_hashes"] for file in stored):
+        return "same_main"
+    if any(file["kind"] == "invitation" and file["sha256"] in identity["notice_hashes"] for file in stored):
+        return "same_notice"
+    if current and current == identity["reference"]:
+        return "same_reference"
+    if not identity["revised"]:
+        return ""
+    if current and current in identity["stems"]:
+        return "revision"
     stems = {family_key(file["name"]) for file in stored if file["role"] == "main"}
-    return bool(stems & identity["stems"])
+    return "revision" if stems & identity["stems"] else ""
 
 
 def conflicting_reference(identity, record):

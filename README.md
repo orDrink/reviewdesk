@@ -4,11 +4,37 @@
 
 **ReviewDesk 是一个本地运行的个人论文审稿工作区。** 适合需要同时跟进多份期刊邀请、频繁核对 PDF 原文、并整理可提交意见的审稿人。它把通知、原稿、截止日期、译文、批注和审稿意见放在同一条稿件记录里。
 
-[下载 Windows x64 桌面版 v0.20.0](https://github.com/orDrink/reviewdesk/releases/download/v0.20.0/ReviewDesk-Setup.exe) · [对应源码](https://github.com/orDrink/reviewdesk/releases/download/v0.20.0/ReviewDesk-v0.20.0-source.zip) · [发行说明](https://github.com/orDrink/reviewdesk/releases/tag/v0.20.0) · [图文使用教程](docs/USER-GUIDE.md) · [AGPLv3 许可证](LICENSE)
+[下载 Windows x64 桌面版 v0.22.0](https://github.com/orDrink/reviewdesk/releases/download/v0.22.0/ReviewDesk-Setup.exe) · [对应源码](https://github.com/orDrink/reviewdesk/releases/download/v0.22.0/ReviewDesk-v0.22.0-source.zip) · [发行说明](https://github.com/orDrink/reviewdesk/releases/tag/v0.22.0) · [图文使用教程](docs/USER-GUIDE.md) · [AGPLv3 许可证](LICENSE)
 
-![ReviewDesk 工作台。左侧为稿件统计和待审列表，右侧为蓝晒插图及截止日历，画面使用合成示例](docs/images/01-overview.webp)
+## v0.22.0 · 将外部 AI 审稿报告带回原稿
 
-## v0.20.0 · 全文对话与综述审稿
+已有审稿报告时，打开 **稿件详情 → 审稿意见 → 导入外部审稿**。粘贴文字、Markdown 或 JSON，选择对应 PDF。还没开始审稿时，可先复制系统提供的[结构化提示词](docs/USER-GUIDE.md#外部审稿报告与原文定位)，按稿件类型生成中文、英文或双语报告。
+
+![外部报告中的整体评价、分项评审和候选意见，使用合成示例](docs/images/40-external-review.png)
+
+- **先核对再保存**。默认在本机解析。复杂报告可以单独授权已配置的模型整理。可逐条编辑引句、问题等级、意见与修改建议，给编辑的内容单独核对。
+- **从意见跳回原文**。优先核对指定页，必要时跨页查找。只在能确认位置时高亮。重复引句、仅有页码或扫描图像需要人工核查。可导出带本版意见的高亮 PDF。
+- **保留每轮判断**。导入会创建独立版本，保留之前的草稿、批注和定稿。可以先导入意见，等拿到 PDF 后重新定位并另存。初稿包含全部导入意见，提交前请按核对结果重新起草或编辑。
+
+**保密提示**　复制提示词不包含稿件。使用外部工具或远程识别前，请确认期刊允许并移除不应发送的内容。引句匹配只说明在文件中找到了这段文字，意见是否成立由审稿人判断。
+
+[图解导入与定位](docs/USER-GUIDE.md#外部审稿报告与原文定位) · [安装校验与升级](docs/WINDOWS-DESKTOP.md) · [本版 SHA-256](https://github.com/orDrink/reviewdesk/releases/download/v0.22.0/ReviewDesk-Setup.sha256)
+
+## 本次一并发布的工作台、原文查找与提交前检查
+
+[工作流程评审与改进记录](docs/REVIEW-021.md) · [从待办到提交前检查](docs/USER-GUIDE.md#从待办到提交前检查)
+
+![工作台按最近期限排列待办，右侧为当月日历。全部为合成示例](docs/images/32-workspace.png)
+
+| 使用场景 | 操作 |
+| --- | --- |
+| 收到改过文件名的主稿 | 导入时核对匹配原因，选择仅打开旧稿、追加材料或独立建档。 |
+| 同时跟进多篇稿件 | 区分邀请回复和审稿截止，筛选逾期、7 天内到期、待补 PDF。按稿号、期刊等多词组合搜索。 |
+| 复核文中实验条件 | 阅读器内按 `Ctrl+F`，按命中页前后跳转。当前 PDF 的阅读页码在本机记录。 |
+| 修改意见后意外关闭 | 在工作台查看本机暂存，比较已保存正文，恢复为新版本。正式保存仍用 `Ctrl+S`。 |
+| 进入期刊投稿平台前 | 打开 **提交前检查**，核对给作者和仅给编辑的内容并分开复制。未标明的保密内容仍需手工识别。 |
+
+## 全文对话与综述审稿
 
 打开稿件，点击 **论文对话**。阅读论文、核对多条候选意见或改写草稿选段时，都可以追问依据。点击匹配到的引文可跳回 PDF 原页。[查看分步图解](docs/USER-GUIDE.md#综述与前沿性)
 
@@ -20,7 +46,7 @@
 
 全文通读每轮可能调用模型多次，涉及远程服务时应先确认期刊允许发送相应内容。扫描页、图片和公式仍需核对原件。对话本身不联网查新。升级不会重跑旧任务或覆盖已保存的意见。
 
-[Windows 安装与校验](docs/WINDOWS-DESKTOP.md) · [备份与自动更新](docs/USER-GUIDE.md#7-备份迁移和升级) · [下载 SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.20.0/ReviewDesk-Setup.sha256)
+[Windows 安装与校验](docs/WINDOWS-DESKTOP.md) · [备份与自动更新](docs/USER-GUIDE.md#7-备份迁移和升级) · [下载 SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.22.0/ReviewDesk-Setup.sha256)
 
 ## Codex CLI 翻译和审稿中断排查
 
@@ -96,7 +122,7 @@
 
 ## 安装 Windows 桌面版
 
-1. 在 Windows 10 或 11 的 x64 系统上下载并运行安装程序。安装范围为当前 Windows 帐户。从 v0.1.2 或更早版本升级时，请先关闭 ReviewDesk，再手动运行 v0.20.0 安装程序。 [ReviewDesk-Setup.exe](https://github.com/orDrink/reviewdesk/releases/download/v0.20.0/ReviewDesk-Setup.exe) · [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.20.0/ReviewDesk-Setup.sha256)
+1. 在 Windows 10 或 11 的 x64 系统上下载并运行安装程序。安装范围为当前 Windows 帐户。从 v0.1.2 或更早版本升级时，请先关闭 ReviewDesk，再手动运行 v0.22.0 安装程序。 [ReviewDesk-Setup.exe](https://github.com/orDrink/reviewdesk/releases/download/v0.22.0/ReviewDesk-Setup.exe) · [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.22.0/ReviewDesk-Setup.sha256)
 2. 从开始菜单打开 **ReviewDesk**。首次启动可选择已有稿件库的 `data` 文件夹，或使用桌面版的默认稿件库。
 3. Windows 安装版 v0.1.3 起，默认在启动时从 GitHub 检查新版本并自动下载更新包。可在「模型与设置 → 软件更新」调整这两项设置。下载完成后点「退出并安装」并确认，再按 Windows 安装向导操作。升级后可继续使用原有稿件库。 [最新发布](https://github.com/orDrink/reviewdesk/releases/latest) · [安装、校验与备份说明](docs/WINDOWS-DESKTOP.md)
 
@@ -105,7 +131,7 @@
 <details>
 <summary>从源码启动浏览器版</summary>
 
-在 Windows 安装 Python 3.11，解压源码 ZIP 后双击 `start.cmd`。首次启动会安装依赖，完成后浏览器打开 `http://127.0.0.1:8765/`。保持启动窗口打开，关闭时可按 `Ctrl+C`。 [v0.20.0 源码 ZIP](https://github.com/orDrink/reviewdesk/releases/download/v0.20.0/ReviewDesk-v0.20.0-source.zip)
+在 Windows 安装 Python 3.11，解压源码 ZIP 后双击 `start.cmd`。首次启动会安装依赖，完成后浏览器打开 `http://127.0.0.1:8765/`。保持启动窗口打开，关闭时可按 `Ctrl+C`。 [v0.22.0 源码 ZIP](https://github.com/orDrink/reviewdesk/releases/download/v0.22.0/ReviewDesk-v0.22.0-source.zip)
 
 如需更换端口或存放位置，可以在 PowerShell 中执行以下命令。
 
@@ -121,9 +147,9 @@
 
 ReviewDesk 软件以 GNU Affero 通用公共许可证第 3 版发布。稿件、审稿记录和凭据由使用者在本机管理。 [许可证全文](LICENSE)
 
-v0.20.0 Windows 安装包使用 PyMuPDF 1.28.2 和 MuPDF 1.28.2。项目源码及构建脚本见本版源码包，两项 PDF 组件使用原先发布的同版本源码归档。
+v0.22.0 Windows 安装包使用 PyMuPDF 1.28.2 和 MuPDF 1.28.2。项目源码及构建脚本见本版源码包，两项 PDF 组件使用原先发布的同版本源码归档。
 
-- [ReviewDesk v0.20.0 源码及构建脚本](https://github.com/orDrink/reviewdesk/releases/download/v0.20.0/ReviewDesk-v0.20.0-source.zip)
+- [ReviewDesk v0.22.0 源码及构建脚本](https://github.com/orDrink/reviewdesk/releases/download/v0.22.0/ReviewDesk-v0.22.0-source.zip)
 - [PyMuPDF 1.28.2 源码](https://github.com/orDrink/reviewdesk/releases/download/v0.1.0/pymupdf-1.28.2.tar.gz)
 - [MuPDF 1.28.2 源码](https://github.com/orDrink/reviewdesk/releases/download/v0.1.0/mupdf-1.28.2-source.tar.gz)
 
@@ -136,7 +162,7 @@ v0.20.0 Windows 安装包使用 PyMuPDF 1.28.2 和 MuPDF 1.28.2。项目源码�
 3. **读原稿和批注。** PDF 连续上下滚动阅读，页码随阅读位置更新。放大时重新请求更清晰的页面预览。可框选批注、添加页级批注，或按问题等级筛选。开启「划词翻译」并确认所选模型后，在原稿上单击词语或拖选短语即可显示译文。点击批注可定位原页，也可导出带原生批注的 PDF 副本。
 4. **运行自动化。** 选定主稿后可分别翻译、审稿或同时处理。翻译默认生成中文题目、关键词和摘要，也可选择「翻译全文」并按原稿页码阅读。对修回稿可勾选「对照前一版」，配合选中的回复信或补充材料生成返修评估。任务使用本机队列，切换页面后仍在处理。
 5. **勾选和核读。** 模型会推荐最多 7 条核心意见，语言和格式问题单列。其余已核对原文的意见与手工批注可在候选列表里选择。审稿工作区可查看中英对照，也可切换单语。历史版本可对选中意见和摘要使用「精简并生成双语」。审稿结论和短摘要可以修改，逐条修改建议默认关闭。
-6. **编辑、导出和留档。** 生成选中意见草稿时会保存为独立版本。点「编辑当前意见」进入编辑区，按 `Ctrl+S` 保存。审稿意见和译文可导出 Markdown、Word 或 PDF，给编辑的保密内容和推荐决策在内部版中提供。审稿人在期刊系统提交后，回到稿件点 **完成审稿**，选择或粘贴实际采用的正文，记录完成时间和最终版本。
+6. **编辑、导出和留档。** 生成选中意见草稿时会保存为独立版本。有候选时点「编辑当前意见」，无候选时可直接编辑。用 `Ctrl+S` 保存并打开「提交前检查」。审稿意见和译文可导出 Markdown、Word 或 PDF，内部版还可包含编辑保密意见和推荐决策。在期刊系统提交后，回到稿件点 **完成审稿**，选择或粘贴实际采用的正文，记录完成时间和最终版本。
 
 导入会保留附件原件。PDF 支持预览和批注，DOCX、TXT 和正文型 HTML 用于文本审读，其他附件可下载。需要登录期刊平台时，可打开取稿入口下载后再导入。
 

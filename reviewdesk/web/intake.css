@@ -1,0 +1,61 @@
+/* Keep the target, match evidence and choice together on small screens. */
+.dialog:has(#import-form) {
+  width: min(700px, calc(100% - 24px));
+  scroll-padding: 10px 0 74px;
+}
+
+#import-form :is(.inbox-picker, .settings-stack, .upload-list) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+#import-form .upload-list li { flex-wrap: wrap; }
+#import-form .upload-list :is(.actions, label, select) { max-width: 100%; min-width: 0; }
+#import-form .upload-list .actions { margin-inline-start: auto; }
+#import-form .form-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding: 12px 0;
+  border-top: 1px solid var(--paper-rule);
+  background: var(--inner-paper);
+}
+
+#import-preview-title { margin: 0; font-size: 1rem; }
+#import-preview-content { gap: 9px; }
+#import-preview .upload-list { margin: 0; }
+#import-target { border: 0; padding: 0; margin: 0; min-width: 0; }
+#import-target legend { padding: 0; font-weight: 650; font-size: .94rem; }
+#import-target .hint { margin: 4px 0 0; }
+#import-target .intake-records { max-height: min(32dvh, 240px); overflow: auto; margin-top: 10px; }
+#import-target .intake-record, #import-target .intake-new {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--inner-paper);
+  border: 1px solid var(--paper-rule);
+  border-radius: 4px;
+}
+
+#import-target :is(.intake-record, .intake-new):has(:checked) {
+  border-color: var(--prussian);
+  box-shadow: inset 3px 0 var(--prussian);
+}
+
+#import-target .intake-record + .intake-record, #import-target .intake-new { margin-top: 6px; }
+#import-target label { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; font-size: .9rem; cursor: pointer; }
+#import-target .intake-record label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#import-target label > span { display: grid; gap: 2px; }
+#import-target input { flex: none; margin: 4px 0 0; accent-color: var(--prussian); }
+#import-target small { font-weight: 600; color: var(--prussian); }
+#import-target button { margin-inline-end: 10px; flex-shrink: 0; color: var(--prussian); }
+#import-preview .intake-warning {
+  margin: 0;
+  border-inline-start: 3px solid var(--dark-warning, #ac6b17);
+  padding-inline-start: 8px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+@media (max-height: 480px), (max-width: 440px) {
+  #import-form .form-actions { position: static; }
+}

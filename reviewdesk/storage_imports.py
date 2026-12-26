@@ -2,6 +2,7 @@
 
 import email
 import email.policy
+import hashlib
 import io
 import mimetypes
 import re
@@ -10,6 +11,7 @@ import unicodedata
 import zipfile
 from dataclasses import dataclass, field
 from datetime import date
+from functools import cached_property
 from pathlib import PurePosixPath
 
 import pymupdf as fitz
@@ -120,6 +122,10 @@ class ImportedFile:
     key: str = ""
     role: str = "attachment"
     revision: int | None = None
+
+    @cached_property
+    def sha256(self):
+        return hashlib.sha256(self.body).hexdigest()
 
 
 @dataclass(frozen=True)

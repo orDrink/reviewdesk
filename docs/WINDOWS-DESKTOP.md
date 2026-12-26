@@ -1,6 +1,12 @@
 # ReviewDesk Windows 桌面版
 
-[下载 v0.20.0 安装包](https://github.com/orDrink/reviewdesk/releases/download/v0.20.0/ReviewDesk-Setup.exe) · [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.20.0/ReviewDesk-Setup.sha256) · [发行说明](https://github.com/orDrink/reviewdesk/releases/tag/v0.20.0)
+## 安装或升级到 v0.22.0
+
+先保存草稿，在 **模型与设置 → 稿件库与备份** 下载备份。等待任务结束后退出旧程序，再运行安装包。重新打开后请核对底部版本号、稿件数和最近定稿。程序沿用所选的本机稿件库，已有意见无需重新生成。
+
+本版在稿件库内保存阅读页码、审稿暂存记录和导入的外部报告。备份会包含意见、批注和未清理的暂存正文，请妥善保管。回退时请将升级前备份恢复到独立目录，并保留新版工作区中的后续改动。[外部审稿操作说明](USER-GUIDE.md#外部审稿报告与原文定位) · [工作台改进记录](REVIEW-021.md)
+
+[下载 v0.22.0 安装包](https://github.com/orDrink/reviewdesk/releases/download/v0.22.0/ReviewDesk-Setup.exe) · [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.22.0/ReviewDesk-Setup.sha256) · [发行说明](https://github.com/orDrink/reviewdesk/releases/tag/v0.22.0)
 
 ## 安装和打开
 
@@ -14,13 +20,13 @@
 
 ## 校验下载
 
-在安装包所在文件夹打开 PowerShell，运行以下命令。结果应与发行页的校验文件一致。 [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.20.0/ReviewDesk-Setup.sha256)
+在安装包所在文件夹打开 PowerShell，运行以下命令。结果应与发行页的校验文件一致。 [SHA-256 校验文件](https://github.com/orDrink/reviewdesk/releases/download/v0.22.0/ReviewDesk-Setup.sha256)
 
 ```powershell
 Get-FileHash -Algorithm SHA256 -LiteralPath .\ReviewDesk-Setup.exe
 ```
 
-v0.20.0 的 Windows x64 安装包 SHA-256 应为 `41ee557d74187821742a924113b3818aeed93670682025e96bd398d1ff6618c1`。如不一致，请勿运行该文件。可从 [本版发行页](https://github.com/orDrink/reviewdesk/releases/tag/v0.20.0) 重新下载。
+v0.22.0 的 Windows x64 安装包 SHA-256 应为 `f5a58ff8b6d260fbebcfa237756dd881a45d9e331ca079433c05393c955ddfad`。如不一致，请勿运行该文件。可从 [本版发行页](https://github.com/orDrink/reviewdesk/releases/tag/v0.22.0) 重新下载。
 
 ## 更新、卸载与备份
 
@@ -28,7 +34,7 @@ v0.20.0 的 Windows x64 安装包 SHA-256 应为 `41ee557d74187821742a924113b381
 
 *示例演示从旧版升级。建议首先保存草稿，在「稿件库与备份」下载备份，再确认安装。*
 
-从 v0.1.2 或更早版本升级时，请先关闭 ReviewDesk，再手动运行 v0.20.0 安装程序。程序文件与稿件库分开存放，升级后可继续使用原有稿件库。 [v0.20.0 安装包](https://github.com/orDrink/reviewdesk/releases/download/v0.20.0/ReviewDesk-Setup.exe)
+从 v0.1.2 或更早版本升级时，请先关闭 ReviewDesk，再手动运行 v0.22.0 安装程序。程序文件与稿件库分开存放，升级后可继续使用原有稿件库。 [v0.22.0 安装包](https://github.com/orDrink/reviewdesk/releases/download/v0.22.0/ReviewDesk-Setup.exe)
 
 使用 v0.1.3 或更高版本的 Windows 安装版时，可前往 **模型与设置 → 软件更新** 检查版本并查看下载进度。默认在每次启动时检查新版本，发现新版后自动下载更新包，可在同一处关闭这两项设置。应用通过 HTTPS 请求 ReviewDesk 的 GitHub Release，校验安装包大小和 SHA-256 后才显示 **退出并安装**。
 
@@ -57,4 +63,4 @@ Start-Process -FilePath $app -ArgumentList '--restore', '"D:\备份\reviewdesk.z
 
 ## 许可与对应源码
 
-ReviewDesk 软件以 GNU Affero 通用公共许可证第 3 版发布。发行材料提供 v0.20.0 项目源码和构建脚本，以及 PyMuPDF 1.28.2 和 MuPDF 1.28.2 的对应源码链接。 [许可证全文](../LICENSE) · [源码下载](../README.md#许可与对应源码)
+ReviewDesk 软件以 GNU Affero 通用公共许可证第 3 版发布。发行材料提供 v0.22.0 项目源码和构建脚本，以及 PyMuPDF 1.28.2 和 MuPDF 1.28.2 的对应源码链接。 [许可证全文](../LICENSE) · [源码下载](../README.md#许可与对应源码)

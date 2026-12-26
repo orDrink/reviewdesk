@@ -21,7 +21,32 @@ class PDFReaderTest(unittest.TestCase):
             pdf_bytes = document.tobytes()
         item = self.client.post("/api/manuscripts", files={"files": ("synthetic.pdf", pdf_bytes, "application/pdf")})
         self.assertTrue(item.is_success, item.text)
+        self.paper = item.json()["id"]
         self.file_url = "/api/files/" + item.json()["files"][0]["id"]
+
+    def test_find_local_text_and_show_coverage_without_ocr(self):
+        endpoint = self.file_url + "/find"
+        payload = {"query": "  synthetic  PARAGRAPH   "}
+        found = self.client.post(endpoint, json=payload).json()
+        self.assertEqual((found["text_pages"], found["total_pages"]), (1, 2))
+        self.assertEqual(found["pages"], [{"page": 1, "before": "", "match": "Synthetic paragraph",
+                                          "after": " for selection."}])
+        boxes = self.client.post(endpoint, json={**payload, "page": 1}).json()["rects"]
+        self.assertTrue(boxes)
+        self.assertTrue(all(0 <= v <= 1 for box in boxes for v in box))
+        self.assertEqual(self.client.post(endpoint, json={"query": ".*"}).json()["pages"], [])
+        self.assertEqual(self.client.post(endpoint, json={"query": "  "}).status_code, 400)
+
+    def test_reading_page_persists_without_editing_manuscript(self):
+        endpoint = self.file_url + "/reading-page"
+        old = self.client.get("/api/manuscripts").json()[0]
+        self.assertIsNone(old["reading_page"])
+        self.assertEqual(self.client.put(endpoint, json={"page": 2}).status_code, 204)
+        self.assertEqual(self.client.put(endpoint, json={"page": 3}).status_code, 400)
+        self.assertEqual(self.client.put(endpoint, json={"page": True}).status_code, 422)
+        self.assertEqual(self.client.get("/api/manuscripts").json()[0], {**old, "reading_page": 2})
+        record = self.client.get("/api/manuscripts/" + self.paper).json()
+        self.assertEqual(record["files"][0]["reading_page"], 2)
 
     def test_layout_has_rotation_aware_dimensions_and_supports_batches(self):
         self.assertEqual(self.client.get(self.file_url + "/page-layout?limit=1").json(), {

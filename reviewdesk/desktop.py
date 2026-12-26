@@ -246,7 +246,13 @@ def _verify_server(url, path):
     for name, suffix in (("health", "api/health"), ("library", "api/manuscripts"),
                          ("workspace", "api/workspace"), ("preferences", "api/preferences"),
                          ("updates", "api/updates"),
-                         ("home", ""), ("script", "assets/app.js"), ("icon", "assets/reviewdesk-icon.svg")):
+                         ("home", ""), ("script", "assets/app.js"), ("icon", "assets/reviewdesk-icon.svg"),
+                         ("queue", "assets/desk.js"), ("reader", "assets/reader-tools.js"),
+                         ("recovery", "assets/draft-recovery.js"), ("handoff", "assets/handoff.js"),
+                         ("theme", "assets/desk.css"), ("intake", "assets/intake.css"),
+                         ("recovery_style", "assets/draft-recovery.css"), ("handoff_style", "assets/handoff.css"),
+                         ("external_review", "assets/external-review.js"), ("external_style", "assets/external-review.css"),
+                         ("prompt", "api/external-review/prompt")):
         with opener.open(url + suffix, timeout=5) as response:
             check[name] = response.status == 200 and bool(response.read(64))
     if not all(check.values()):

@@ -2123,6 +2123,8 @@ def _render_issue(issue: Any, chinese: bool, number: int, display: str, include_
         line += f"\n\n   {counterpart}"
     if include_requests:
         labels = ["修改建议", "Requested revision"] if display == "bilingual" else ["修改建议" if chinese else "Requested revision"]
+        if display == "bilingual" and issue.get("request_en") and not issue.get("request_zh"):
+            labels = ["Requested revision"]
         for label, request in zip(labels, _review_values(issue, "request", display)):
             line += f"\n\n   {label} · {request}"
     return line
@@ -2153,14 +2155,18 @@ def render_review(
         value = _markdown_text(metadata.get(key))
         if value:
             parts.append(f"**{label(chinese_label, english_label)}** · {value}")
-    parts.append(f"## {label('总体评价', 'Summary')}")
-    parts.extend(_review_values(review, "summary", display_language))
+    summary = _review_values(review, "summary", display_language)
+    if summary or not review.get("external_review"):
+        parts.append(f"## {label('总体评价', 'Summary')}")
+        parts.extend(summary)
     if review.get("include_overview") and review.get("overview"):
         parts.append(f"## {label('整体评审建议', 'Overall assessment')}")
         titles = {"contribution":"Contribution", "design":"Design and evidence",
                   "inference":"Scope of inference", "priorities":"Revision priorities"}
         for item in review["overview"]:
-            parts.append("**" + label(item["title"], titles.get(item["key"], "Assessment")) + "**")
+            heading = (_markdown_text(item["title"]) if review.get("external_review") else
+                       label(item["title"], titles.get(item["key"], "Assessment")))
+            parts.append("**" + heading + "**")
             for language in (("zh","en") if bilingual else ("zh",) if chinese else ("en",)):
                 text = _markdown_text(item.get(language))
                 if text:

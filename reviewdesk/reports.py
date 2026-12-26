@@ -102,6 +102,7 @@ def candidate_review(artifact: dict, manuscript: dict) -> dict:
         item["recommended"] = item["key"] in recommended
 
     return {"issues": found, "selected": selected, "excluded": excluded,
+            "external_review": bool(data.get("external_review")),
             "include_overview": bool(data.get("include_overview")), "overview": data.get("overview", []),
             "display_language": data.get("display_language", "bilingual"),
             "include_requests": bool(data.get("include_requests")),
